@@ -97,6 +97,10 @@ def main():
     check("renderNarrative quote → span.dialogue", '<span class="dialogue">&quot;이제야 받네.&quot;</span>' in out, out)
     check("renderNarrative escapes raw HTML", "<script>alert(1)</script>" not in out and "&lt;script&gt;" in out, out)
 
+    out_u = js("__StoryWeb.renderNarrative('*톰은 거울 너머에서 들리는 덜컹거리는 기차 바퀴 소리와')")
+    check("unclosed leading asterisk renders as em.action without literal *",
+          out_u == '<p><em class="action">톰은 거울 너머에서 들리는 덜컹거리는 기차 바퀴 소리와</em></p>', out_u)
+
     out2 = js("__StoryWeb.renderNarrative('*“이제야 받네. 몇 번이나 불렀는데 어디서 뭘 하고 있던 거야?”*')")
     check("dialogue wrapped inside asterisks renders as bright dialogue, not italic",
           '<span class="dialogue">“이제야 받네. 몇 번이나 불렀는데 어디서 뭘 하고 있던 거야?”</span>' in out2

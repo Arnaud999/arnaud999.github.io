@@ -515,6 +515,11 @@ function buildSystemPrompt(scenario, settings, memory, related, introText) {
 /* ---------------- 서술 렌더링: 대사 / *행동·심리* ---------------- */
 
 function renderBlockHtml(block) {
+  // 닫히지 않은 별표 (예: 10초 제한으로 끊긴 마지막 문장 "*톰은 …")는
+  // 별표를 글자로 보여 주지 않고 지문(기울임)으로 이어서 렌더링한다.
+  if (/^\*(?!\*)[^*]*$/.test(block)) {
+    return '<em class="action">' + esc(block.slice(1)).replace(/\n/g, '<br>') + '</em>';
+  }
   var re = /\*\*([\s\S]+?)\*\*|\*([^*]+)\*|"([^"\n]+)"|“([^”\n]+)”/g;
   var out = '', last = 0, m;
   while ((m = re.exec(block))) {
