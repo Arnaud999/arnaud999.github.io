@@ -611,7 +611,10 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=3", bool(re.search(r'href="style\.css\?v=3"', html)))
+    check("cache buster style.css?v=4", bool(re.search(r'href="style\.css\?v=4"', html)))
+    check("topbar is opaque with no backdrop blur",
+          "backdrop-filter" not in css
+          and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
     check("cache buster app.js?v=4", bool(re.search(r'src="app\.js\?v=4"', html)))
     check("header has story switcher button",
           'id="btnStories"' in html and "'btnStories'" in app_src
