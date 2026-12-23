@@ -2894,7 +2894,7 @@ async function switchScenario(id, opts) {
   closeSheet('storiesSheet');
   closeSheet('memorySheet');
   if (dom.input) { dom.input.value = ''; autoGrowInput(); }
-  if (!opts.silent) showToast('📖 「' + (state.scenario.title || '새 이야기') + '」으로 바꿨어요.', 'ok', 1800);
+  if (!opts.silent) showToast('📖 이야기를 바꿨어요: 「' + (state.scenario.title || '새 이야기') + '」', 'ok', 1800);
   return true;
 }
 
