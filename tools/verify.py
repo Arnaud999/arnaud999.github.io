@@ -173,6 +173,41 @@ def main():
     check("defaults: temperature 1.0, maxTokens 2200, lengthGuideOn true, model 3.8 flash, theme dark",
           dsettings["temperature"] == 1.0 and dsettings["maxTokens"] == 2200 and dsettings["lengthGuideOn"] is True
           and dsettings["model"] == "google/gemini-3.8-flash" and dsettings["theme"] == "dark", str(dsettings))
+    check("defaults: historyWindow 32 (16 turns)", dsettings["historyWindow"] == 32, str(dsettings.get("historyWindow")))
+
+    # 기억 용량 상한 (균형 선택형 설정)
+    def _block(text, head, end):
+        a = text.find(head)
+        if a < 0:
+            return ""
+        b = text.find(end, a + len(head))
+        return text[a:b if b >= 0 else None]
+
+    c_blk = _block(sys_prompt, "[지금까지의 연대기", "══════════ [최근 기억 요약")
+    s_blk = _block(sys_prompt, "[최근 기억 요약", "══════════ [주요 인물·개체")
+    e_blk = _block(sys_prompt, "[주요 인물·개체 기억", "══════════ [미회수 떡밥")
+    f_blk = _block(sys_prompt, "[미회수 떡밥", "══════════ [최근 사건 기록")
+    ev_blk = _block(sys_prompt, "[최근 사건 기록", "══════════ [관련 기억")
+    check("prompt caps: chronicles up to 10", c_blk.count("[연대기 ·") <= 10, str(c_blk.count("[연대기 ·")))
+    check("prompt caps: summaries up to 8 (preset 10 → 8 shown)", s_blk.count("[요약 ·") == 8, str(s_blk.count("[요약 ·")))
+    check("prompt caps: entities up to 30 (preset 17 → 17 shown)",
+          len([l for l in e_blk.split("\n") if l.startswith("- [")]) == 17,
+          str(len([l for l in e_blk.split("\n") if l.startswith("- [")])))
+    check("prompt caps: foreshadowing up to 15 (preset 24 unresolved → 15 shown)",
+          len([l for l in f_blk.split("\n") if l.startswith("- (T.")]) == 15,
+          str(len([l for l in f_blk.split("\n") if l.startswith("- (T.")])))
+    check("prompt caps: events up to 12 (preset 49 → 12 shown)",
+          len([l for l in ev_blk.split("\n") if l.startswith("- (T.")]) == 12,
+          str(len([l for l in ev_blk.split("\n") if l.startswith("- (T.")])))
+    check("retrieveRelevant caps: events <= 8, entities <= 5, foreshadowing <= 5",
+          len(rel["events"]) <= 8 and len(rel["entities"]) <= 5 and len(rel["foreshadowing"]) <= 5,
+          str((len(rel["events"]), len(rel["entities"]), len(rel["foreshadowing"]))))
+    rel_blk = _block(sys_with_rel, "[관련 기억 소환", "══════════ [진행 지침")
+    if not rel_blk:
+        rel_blk = _block(sys_with_rel, "[관련 기억 소환", "[진행 지침]")
+    rel_lines_shown = len([l for l in rel_blk.split("\n") if l.startswith("- [")])
+    check("related memory block shows up to 18 lines", rel_lines_shown <= 18,
+          str(rel_lines_shown))
 
     # ------------------------------------------------------------------
     section("5. 프리셋 JSON 유효성")

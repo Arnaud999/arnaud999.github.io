@@ -66,7 +66,7 @@ var DEFAULT_SETTINGS = {
   maxTokens: 2200,
   reasoningMode: 'auto',
   reasoningExclude: true,
-  historyWindow: 24,
+  historyWindow: 32,
   lengthGuideOn: true,
   lengthGuideText: DEFAULT_LENGTH_GUIDE,
   theme: 'dark'
@@ -354,7 +354,7 @@ function retrieveRelevant(queryText, memory, currentTurn, excludeEventIds) {
     scoredEvents.push({ score: score, turn: ev.turnNum || 0, item: ev });
   });
   scoredEvents.sort(function (a, b) { return (b.score - a.score) || (b.turn - a.turn); });
-  var topEvents = scoredEvents.slice(0, 5).map(function (x) { return x.item; });
+  var topEvents = scoredEvents.slice(0, 8).map(function (x) { return x.item; });
 
   var scoredEnts = [];
   (memory.entities || []).forEach(function (e) {
@@ -372,7 +372,7 @@ function retrieveRelevant(queryText, memory, currentTurn, excludeEventIds) {
     scoredEnts.push({ score: score, id: e.id || 0, item: e });
   });
   scoredEnts.sort(function (a, b) { return (b.score - a.score) || (b.id - a.id); });
-  var topEntities = scoredEnts.slice(0, 4).map(function (x) { return x.item; });
+  var topEntities = scoredEnts.slice(0, 5).map(function (x) { return x.item; });
 
   var scoredFs = [];
   sortUnresolved(memory.foreshadowing).forEach(function (f) {
@@ -385,7 +385,7 @@ function retrieveRelevant(queryText, memory, currentTurn, excludeEventIds) {
     scoredFs.push({ score: score, id: f.id || 0, item: f });
   });
   scoredFs.sort(function (a, b) { return (b.score - a.score) || (b.id - a.id); });
-  var topFs = scoredFs.slice(0, 4).map(function (x) { return x.item; });
+  var topFs = scoredFs.slice(0, 5).map(function (x) { return x.item; });
 
   return { events: topEvents, entities: topEntities, foreshadowing: topFs, keywords: keywords.slice(0, 12) };
 }
@@ -437,7 +437,7 @@ function buildSystemPrompt(scenario, settings, memory, related, introText) {
 
   var chronicles = (memory.chronicles || []).slice();
   if (chronicles.length) {
-    var cBlocks = chronicles.slice(-6).map(function (c) {
+    var cBlocks = chronicles.slice(-10).map(function (c) {
       return '[연대기 · ' + (c.turnRange || '') + ']\n' + clip(c.content, 520);
     });
     parts.push('\n══════════ [지금까지의 연대기 — 큰 줄기] ══════════\n' + cBlocks.join('\n\n'));
@@ -445,18 +445,18 @@ function buildSystemPrompt(scenario, settings, memory, related, introText) {
 
   var summaries = (memory.summaries || []).slice();
   if (summaries.length) {
-    var sBlocks = summaries.slice(-4).map(function (s) {
+    var sBlocks = summaries.slice(-8).map(function (s) {
       return '[요약 · ' + (s.turnRange || '') + ']\n' + clip(s.content, 560);
     });
     parts.push('\n══════════ [최근 기억 요약] ══════════\n' + sBlocks.join('\n\n'));
   }
 
-  var entities = (memory.entities || []).filter(function (e) { return e.active !== 0; }).slice(0, 18);
+  var entities = (memory.entities || []).filter(function (e) { return e.active !== 0; }).slice(0, 30);
   if (entities.length) {
     parts.push('\n══════════ [주요 인물·개체 기억] ══════════\n' + entities.map(describeEntity).join('\n'));
   }
 
-  var fs = sortUnresolved(memory.foreshadowing).slice(0, 8);
+  var fs = sortUnresolved(memory.foreshadowing).slice(0, 15);
   if (fs.length) {
     var fLines = fs.map(function (f) {
       var imp = f.importance || '보통';
@@ -467,7 +467,7 @@ function buildSystemPrompt(scenario, settings, memory, related, introText) {
 
   var events = (memory.events || []).filter(function (e) { return e.active !== 0; }).slice().sort(function (a, b) {
     return (a.turnNum || 0) - (b.turnNum || 0) || (a.id || 0) - (b.id || 0);
-  }).slice(-10);
+  }).slice(-12);
   if (events.length) {
     var eLines = events.map(function (ev) {
       var imp = ev.importance || '보통';
@@ -497,7 +497,7 @@ function buildSystemPrompt(scenario, settings, memory, related, introText) {
       relLines.push('[떡밥·미회수] (T.' + (f.turnNum || 0) + ' · ' + (f.importance || '보통') + ') ' + (f.title || '') + ' — ' + clip(f.detail, 220));
     });
     if (relLines.length) {
-      parts.push('\n══════════ [관련 기억 소환 — 지금 장면과 키워드가 겹치는 과거 기록] ══════════\n' + relLines.slice(0, 13).map(function (l) { return '- ' + l; }).join('\n'));
+      parts.push('\n══════════ [관련 기억 소환 — 지금 장면과 키워드가 겹치는 과거 기록] ══════════\n' + relLines.slice(0, 18).map(function (l) { return '- ' + l; }).join('\n'));
     }
   }
 
@@ -1237,7 +1237,7 @@ function fillSettingsForm() {
   dom.setMaxTokens.value = state.settings.maxTokens || 2200;
   dom.setReasoningMode.value = state.settings.reasoningMode || 'auto';
   dom.setReasoningExclude.checked = state.settings.reasoningExclude !== false;
-  dom.setHistoryWindow.value = state.settings.historyWindow || 24;
+  dom.setHistoryWindow.value = state.settings.historyWindow || 32;
   dom.setLengthGuideOn.checked = state.settings.lengthGuideOn !== false;
   dom.setLengthGuideText.value = state.settings.lengthGuideText || DEFAULT_LENGTH_GUIDE;
   dom.lengthGuideField.style.opacity = dom.setLengthGuideOn.checked ? '' : '0.55';
@@ -1429,7 +1429,7 @@ function buildContext(targetMsg) {
     if (m.role !== 'user' && m.role !== 'assistant') continue;
     history.push({ role: m.role, content: c });
   }
-  var win = Math.max(4, parseInt(settings.historyWindow, 10) || 24);
+  var win = Math.max(4, parseInt(settings.historyWindow, 10) || 32);
   if (history.length > win) history = history.slice(-win);
 
   while (history.length && history[0].role === 'assistant') {
@@ -1449,7 +1449,7 @@ function buildContext(targetMsg) {
     return ((a.turnNum || 0) - (b.turnNum || 0)) || ((a.id || 0) - (b.id || 0));
   });
   var recentEventIds = {};
-  activeEvents.slice(-10).forEach(function (e) { recentEventIds[e.id] = true; });
+  activeEvents.slice(-12).forEach(function (e) { recentEventIds[e.id] = true; });
 
   var related = retrieveRelevant(queryText, state.memory, currentTurn, recentEventIds);
   var introText = introParts.join('\n\n');
@@ -3072,7 +3072,7 @@ function bindGlobalEvents() {
     setSetting('reasoningExclude', dom.setReasoningExclude.checked);
   });
   dom.setHistoryWindow.addEventListener('change', function () {
-    var v = clampNum(parseInt(dom.setHistoryWindow.value, 10), 4, 80, 24);
+    var v = clampNum(parseInt(dom.setHistoryWindow.value, 10), 4, 80, 32);
     dom.setHistoryWindow.value = v;
     setSetting('historyWindow', v);
   });
