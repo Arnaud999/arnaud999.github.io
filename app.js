@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.4';
+var APP_VERSION = '1.3.5';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -988,6 +988,23 @@ function lastRegenerableId() {
   return null;
 }
 
+/* 최신 답변(다시 생성 가능한 답변) 바로 앞의 내 메시지 id — 없으면 null */
+function precedingUserMsgId(regenMsgId) {
+  if (regenMsgId == null) return null;
+  var idx = -1;
+  for (var i = 0; i < state.messages.length; i++) {
+    if (state.messages[i].id === regenMsgId) { idx = i; break; }
+  }
+  if (idx < 0) return null;
+  for (var j = idx - 1; j >= 0; j--) {
+    var m = state.messages[j];
+    if (m.kind === 'status' || m.kind === 'intro') continue;
+    if (m.role === 'user') return m.id;
+    if (m.role === 'assistant') return null;
+  }
+  return null;
+}
+
 /* ---------------- 시나리오 · 기억 불러오기 ---------------- */
 
 function loadScenario() {
@@ -1152,6 +1169,10 @@ function buildActionsHtml(m, lastRegenId) {
   if (m.role === 'assistant' && m.kind !== 'status') {
     if (m.id === lastRegenId) {
       parts.push('<button type="button" data-act="regen" data-id="' + m.id + '">🔄 다시 생성</button>');
+      var prevUserId = precedingUserMsgId(lastRegenId);
+      if (prevUserId != null) {
+        parts.push('<button type="button" class="act-edit-regen" data-act="edit-prev-user" data-id="' + prevUserId + '">✏️ 내 말 고쳐 다시</button>');
+      }
     }
     var vs = m.variants || [];
     if (vs.length > 1) {
@@ -1177,8 +1198,12 @@ function buildMessageHtml(m, lastRegenId) {
   var html = '<article class="' + cls + '" data-msg-id="' + m.id + '">';
 
   if (editing) {
+    var prevUserIdForRegen = (lastRegenId != null) ? precedingUserMsgId(lastRegenId) : null;
+    var canSaveAndRegen = isUser && m.id === prevUserIdForRegen;
     html += '<div class="edit-box"><textarea data-edit-area="' + m.id + '">' + esc(currentContent(m)) + '</textarea>' +
-      '<div class="edit-actions"><button class="btn primary tiny" type="button" data-act="save-edit" data-id="' + m.id + '">저장</button>' +
+      '<div class="edit-actions">' +
+      (canSaveAndRegen ? '<button class="btn primary tiny" type="button" data-act="save-edit-regen" data-id="' + m.id + '">저장 후 새 답변</button>' : '') +
+      '<button class="btn primary tiny" type="button" data-act="save-edit" data-id="' + m.id + '">저장</button>' +
       '<button class="btn tiny" type="button" data-act="cancel-edit">취소</button></div></div>';
   } else if (isStatus) {
     html += '<pre class="status-box">' + esc(content) + '</pre>';
@@ -2049,10 +2074,10 @@ function onExpandSendClick() {
 
 async function saveEdit(id) {
   var ta = dom.messages.querySelector('[data-edit-area="' + id + '"]');
-  if (!ta) return;
+  if (!ta) return false;
   var val = ta.value;
   var m = findMessage(id);
-  if (!m) return;
+  if (!m) return false;
   if (!Array.isArray(m.variants) || !m.variants.length) {
     m.variants = [{ content: m.content || '', model: m.model || null, createdAt: m.createdAt || '' }];
   }
@@ -2065,11 +2090,61 @@ async function saveEdit(id) {
     await dbPut('messages', m);
   } catch (e) {
     showToast('수정 내용을 저장하지 못했어요.', 'error');
-    return;
+    return false;
   }
   state.editingId = null;
   renderMessages();
   showToast('수정했어요.', 'ok', 1400);
+  return true;
+}
+
+/* 내 메시지를 저장한 뒤 곧바로 최신 답변을 다시 생성한다 */
+async function saveEditAndRegenerate(id) {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 다시 시도해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 새 답변을 받아 주세요.');
+    return false;
+  }
+  var lastRegenId = lastRegenerableId();
+  if (lastRegenId == null || precedingUserMsgId(lastRegenId) !== id) {
+    showToast('가장 최근 답변 바로 앞의 내 메시지만 고쳐서 새 답변을 받을 수 있어요.');
+    return false;
+  }
+  var ta = dom.messages ? dom.messages.querySelector('[data-edit-area="' + id + '"]') : null;
+  if (!ta) return false;
+  if (!String(ta.value || '').trim()) {
+    showToast('내용을 입력해 주세요.');
+    return false;
+  }
+  if (!ensureApiKey()) return false;
+  var saved = await saveEdit(id);
+  if (!saved) return false;
+  await regenerateMessage(lastRegenId);
+  return true;
+}
+
+/* 내 메시지 편집 상자를 바로 열고 화면 가운데로 부드럽게 스크롤한다 */
+function startEditMessage(id) {
+  var m = findMessage(id);
+  if (!m) return;
+  state.editingId = id;
+  state.openActionsId = id;
+  renderMessages();
+  requestAnimationFrame(function () {
+    if (!dom.messages || typeof dom.messages.querySelector !== 'function') return;
+    var article = dom.messages.querySelector('article[data-msg-id="' + id + '"]');
+    if (article && typeof article.scrollIntoView === 'function') {
+      try { article.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+      catch (e) { try { article.scrollIntoView(); } catch (e2) {} }
+    }
+    var ta = dom.messages.querySelector('[data-edit-area="' + id + '"]');
+    if (ta) {
+      try { ta.focus({ preventScroll: true }); } catch (e3) { try { ta.focus(); } catch (e4) {} }
+    }
+  });
 }
 
 async function switchVariant(id, delta) {
@@ -2139,11 +2214,15 @@ function onMessagesClick(e) {
     state.editingId = id;
     state.openActionsId = id;
     renderMessages();
+  } else if (act === 'edit-prev-user') {
+    startEditMessage(id);
   } else if (act === 'cancel-edit') {
     state.editingId = null;
     renderMessages();
   } else if (act === 'save-edit') {
     saveEdit(id);
+  } else if (act === 'save-edit-regen') {
+    saveEditAndRegenerate(id);
   } else if (act === 'delete') {
     deleteMessageFlow(id);
   } else if (act === 'regen') {
@@ -4135,7 +4214,18 @@ if (typeof globalThis !== 'undefined') {
     wrapActionMark: wrapActionMark,
     insertActionMark: insertActionMark,
     insertExpandActionMark: insertExpandActionMark,
-    onExpandSendClick: onExpandSendClick
+    onExpandSendClick: onExpandSendClick,
+    precedingUserMsgId: precedingUserMsgId,
+    lastRegenerableId: lastRegenerableId,
+    buildActionsHtml: buildActionsHtml,
+    buildMessageHtml: buildMessageHtml,
+    renderMessages: renderMessages,
+    saveEdit: saveEdit,
+    saveEditAndRegenerate: saveEditAndRegenerate,
+    startEditMessage: startEditMessage,
+    regenerateMessage: regenerateMessage,
+    onMessagesClick: onMessagesClick,
+    buildContext: buildContext
   };
 }
 
