@@ -151,8 +151,10 @@ button { cursor: pointer; }
   padding: 0;
 }
 .icon-btn:active { background: var(--surface-2); }
+.icon-btn svg { display: block; flex: 0 0 auto; }
 
 .mem-btn { position: relative; font-size: 17px; }
+.mem-btn .mem-icon { color: currentColor; }
 
 .mem-dot {
   position: absolute;

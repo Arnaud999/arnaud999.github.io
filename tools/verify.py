@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=7", bool(re.search(r'href="style\.css\?v=7"', html)))
+    check("cache buster style.css?v=8", bool(re.search(r'href="style\.css\?v=8"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=8", bool(re.search(r'src="app\.js\?v=8"', html)))
+    check("cache buster app.js?v=9", bool(re.search(r'src="app\.js\?v=9"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.2.0 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.2.0" in html)
-    check("app.js APP_VERSION bumped to 1.2.0", "var APP_VERSION = '1.2.0';" in app_src)
+    check("html has version caption 버전 v1.2.1 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.2.1" in html)
+    check("app.js APP_VERSION bumped to 1.2.1", "var APP_VERSION = '1.2.1';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -987,6 +987,35 @@ def main():
     check("cleanReloadParamFromLocation no-op without _r",
           fctx.eval("globalThis.__replacedState = null; globalThis.location.href = 'https://archblue0317-png.github.io/?a=1'; "
                     "__StoryWeb.cleanReloadParamFromLocation()") is False and fjs("__replacedState") is None)
+
+    # ------------------------------------------------------------------
+    section("11. 헤더 기억 버튼 — 모노크롬 인라인 SVG 아이콘")
+    m_mem_btn = re.search(r'<button id="btnMemory"[^>]*>(.*?)</button>', html, re.S)
+    mem_btn_html = m_mem_btn.group(1) if m_mem_btn else ""
+    check("btnMemory replaced 🧠 emoji with inline <svg> (no 🧠 left inside button)",
+          bool(m_mem_btn) and "<svg" in mem_btn_html and "🧠" not in mem_btn_html, mem_btn_html[:160])
+    m_mem_svg = re.search(r'<svg[^>]*class="mem-icon"[^>]*>', mem_btn_html)
+    svg_tag = m_mem_svg.group(0) if m_mem_svg else ""
+    check("mem icon svg is monochrome currentColor outline (19x19, viewBox 24, stroke 1.8, round caps)",
+          'width="19"' in svg_tag and 'height="19"' in svg_tag and 'viewBox="0 0 24 24"' in svg_tag
+          and 'fill="none"' in svg_tag and 'stroke="currentColor"' in svg_tag
+          and 'stroke-width="1.8"' in svg_tag and 'stroke-linecap="round"' in svg_tag
+          and 'stroke-linejoin="round"' in svg_tag and 'aria-hidden="true"' in svg_tag,
+          svg_tag)
+    check("mem icon svg has brain outline paths (closed left/right lobes + folds)",
+          mem_btn_html.count("<path") >= 5 and "M12 5.2V18.5" in mem_btn_html, str(mem_btn_html.count("<path")))
+    check("memDot span kept inside #btnMemory after the svg",
+          '<span id="memDot" class="mem-dot" hidden></span>' in mem_btn_html
+          and mem_btn_html.find("</svg>") < mem_btn_html.find('id="memDot"'))
+    check("css centers icon svg inside .icon-btn (display:block + grid place-items:center)",
+          ".icon-btn svg { display: block;" in css
+          and re.search(r'\.icon-btn\s*\{[^}]*display\s*:\s*grid', css) is not None
+          and re.search(r'\.icon-btn\s*\{[^}]*place-items\s*:\s*center', css) is not None)
+    check("mem-btn has no hard-coded color override (uses .icon-btn color var --muted)",
+          ".mem-btn .mem-icon { color: currentColor; }" in css)
+    check("app.js still binds btnMemory click and updates #memDot badge",
+          "dom.btnMemory.addEventListener('click', openMemory)" in app_src
+          and "dom.memDot.hidden = !dot" in app_src and "'memDot'" in app_src)
 
     # ------------------------------------------------------------------
     print("\n============================================")
