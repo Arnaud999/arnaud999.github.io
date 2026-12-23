@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=10", bool(re.search(r'href="style\.css\?v=10"', html)))
+    check("cache buster style.css?v=11", bool(re.search(r'href="style\.css\?v=11"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=12", bool(re.search(r'src="app\.js\?v=12"', html)))
+    check("cache buster app.js?v=13", bool(re.search(r'src="app\.js\?v=13"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.3.2 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.3.2" in html)
-    check("app.js APP_VERSION bumped to 1.3.2", "var APP_VERSION = '1.3.2';" in app_src)
+    check("html has version caption 버전 v1.3.3 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.3" in html)
+    check("app.js APP_VERSION bumped to 1.3.3", "var APP_VERSION = '1.3.3';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1394,6 +1394,119 @@ def main():
           "details.mem-details {" in css and "details.mem-details > summary {" in css
           and ".mem-preview {" in css and "details.mem-details .mem-details-body {" in css
           and "details.mem-details.resolved-drawer > summary" in css)
+
+    # ------------------------------------------------------------------
+    section("16. v1.3.3 — 입력창 줄바꿈 흔들림 수정 (zero-collapse autoGrowInput)")
+
+    # (1) autoGrowInput은 라이브 입력창 높이를 절대 'auto'로 접지 않는다
+    ag_fn = _block(app_src, "function autoGrowInput()", "function insertActionMark()")
+    check("autoGrowInput never collapses live input to height 'auto'",
+          bool(ag_fn) and not re.search(r"style\.height\s*=\s*['\"]auto['\"]", ag_fn),
+          ag_fn[:300])
+    check("no style.height = 'auto' collapse anywhere in app.js",
+          not re.search(r"style\.height\s*=\s*['\"]auto['\"]", app_src))
+    check("autoGrowInput writes style.height once, with target px height",
+          ag_fn.count("ta.style.height =") == 1 and "ta.style.height = targetH + 'px';" in ag_fn,
+          str(ag_fn.count("ta.style.height =")))
+    check("autoGrowInput skips write when height unchanged (targetH vs currentH)",
+          "var currentH = lastInputHeight || parseFloat(ta.style.height) || ta.offsetHeight || 0;" in ag_fn
+          and "if (currentH && Math.abs(targetH - currentH) < 0.5) return;" in ag_fn)
+    check("autoGrowInput preserves window scrollY around height change",
+          "var y = getWindowScrollY();" in ag_fn and "if (getWindowScrollY() !== y) setWindowScrollY(y);" in ag_fn)
+    check("autoGrowInput ignores hidden input (clientWidth 0)",
+          "if (ta.clientWidth === 0) return;" in ag_fn)
+
+    # (2) 오프스크린 미러로 목표 높이 측정
+    meas_fn = _block(app_src, "function measureInputHeight()", "function autoGrowInput()")
+    check("measureInputHeight uses offscreen mirror textarea (mirror.scrollHeight)",
+          bool(meas_fn) and "clampInputHeight(mirror.scrollHeight)" in meas_fn)
+    mirror_fn = _block(app_src, "function getInputMirror()", "function measureInputHeight()")
+    check("getInputMirror creates hidden aria-hidden .input-mirror textarea off the document flow",
+          "document.createElement('textarea')" in mirror_fn
+          and "el.className = 'input-mirror';" in mirror_fn
+          and "el.setAttribute('aria-hidden', 'true')" in mirror_fn
+          and "document.body.appendChild(el)" in mirror_fn)
+    check("measureInputHeight copies #input computed styles (width/font/line-height/padding/border) to mirror",
+          all(p in app_src for p in ["'width'", "'fontSize'", "'lineHeight'", "'paddingTop'", "'borderTopWidth'", "'wordBreak'", "'overflowWrap'"])
+          and "window.getComputedStyle(ta)" in meas_fn
+          and "mirror.style[p] = cs[p];" in meas_fn)
+    check("measureInputHeight never collapses live input; fallback grows only",
+          "ta.scrollHeight" in meas_fn and "if (live > (ta.clientHeight || 0)) return clampInputHeight(live);" in meas_fn
+          and "ta.style.height" not in meas_fn)
+
+    # (3) 순수 함수 clampInputHeight
+    clamp_vals = [js("__StoryWeb.clampInputHeight(" + v + ")") for v in ["10", "24", "40", "149.6", "150", "300", "NaN", "0", "-5", "'x'"]]
+    check("clampInputHeight clamps to [24, 150] and rounds",
+          clamp_vals == [24, 24, 40, 150, 150, 150, 24, 24, 24, 24], str(clamp_vals))
+    check("__StoryWeb exposes INPUT_MIN_HEIGHT 24 / INPUT_MAX_HEIGHT 150",
+          js("__StoryWeb.INPUT_MIN_HEIGHT") == 24 and js("__StoryWeb.INPUT_MAX_HEIGHT") == 150)
+
+    # (4) resize 핸들러는 여전히 autoGrowInput을 부르지만(높이가 그대로면 no-op) 접지 않는다
+    check("window resize handler still calls autoGrowInput (safe: no write when height unchanged)",
+          "window.addEventListener('resize', function () { autoGrowInput(); });" in app_src)
+
+    # (5) CSS: 16px 이상 글자 크기 + overflow-anchor + 미러 스타일
+    m_input_css = re.search(r"\n#input\s*\{([^}]*)\}", css, re.S)
+    input_css = m_input_css.group(1) if m_input_css else ""
+    fs_input = re.search(r"font-size\s*:\s*([0-9.]+)px", input_css)
+    check("#input base font-size >= 16px (no iOS focus zoom)",
+          bool(fs_input) and float(fs_input.group(1)) >= 16, input_css[:200])
+    m_mob = re.search(r"@media\s*\(max-width:\s*699px\)\s*\{(.*?)\n\}", css, re.S)
+    mob_css = m_mob.group(1) if m_mob else ""
+    m_ci = re.search(r"#composer #input\s*\{([^}]*)\}", mob_css)
+    fs_ci = re.search(r"font-size\s*:\s*([0-9.]+)px", m_ci.group(1)) if m_ci else None
+    check("mobile rule #composer #input font-size >= 16px",
+          bool(fs_ci) and float(fs_ci.group(1)) >= 16,
+          m_ci.group(1) if m_ci else "missing #composer #input in @media 699px")
+    m_edit = re.search(r"\.edit-box textarea\s*\{([^}]*)\}", css, re.S)
+    fs_edit = re.search(r"font-size\s*:\s*([0-9.]+)px", m_edit.group(1)) if m_edit else None
+    check(".edit-box textarea font-size >= 16px",
+          bool(fs_edit) and float(fs_edit.group(1)) >= 16, m_edit.group(1) if m_edit else "")
+    check("#composerWrap has overflow-anchor: none", "overflow-anchor: none;" in m_wrap.group(1), m_wrap.group(1))
+    check("#story has overflow-anchor: none", "overflow-anchor: none;" in m_story.group(1), m_story.group(1))
+    m_mirror_css = re.search(r"\n\.input-mirror\s*\{([^}]*)\}", css, re.S)
+    mc = m_mirror_css.group(1) if m_mirror_css else ""
+    check("css .input-mirror is fixed offscreen, hidden, zero-footprint",
+          "position: fixed;" in mc and "left: -9999px;" in mc and "visibility: hidden;" in mc
+          and "height: 1px;" in mc and "width: 0;" in mc and "pointer-events: none;" in mc, mc[:200])
+
+    # ------------------------------------------------------------------
+    section("17. v1.3.3 — 자동 기억 정리 실패 방지 (summarizeChunk / summarizePending)")
+
+    sc_fn = _block(app_src, "function summaryAttemptOptions(attempt, activeModel)", "async function summarizeChunk")
+    check("summaryAttemptOptions: attempt 0 uses 4200 tokens + minimal reasoning (no hidden-token exhaustion)",
+          "maxTokens: 4200" in sc_fn and "reasoningMode: 'minimal'" in sc_fn
+          and "reasoningMode: 'auto'" not in sc_fn and "2600" not in sc_fn, sc_fn[:400])
+    check("summaryAttemptOptions: attempt 1 raises to 4500 tokens and falls back to 플래시 3",
+          "opts.maxTokens = 4500;" in sc_fn
+          and "if (activeModel !== SUMMARY_FALLBACK_MODEL) opts.model = SUMMARY_FALLBACK_MODEL;" in sc_fn
+          and "var SUMMARY_FALLBACK_MODEL = 'google/gemini-3-flash-preview';" in app_src)
+    o0 = jsjson("__StoryWeb.summaryAttemptOptions(0, 'google/gemini-3.8-flash')")
+    o1 = jsjson("__StoryWeb.summaryAttemptOptions(1, 'google/gemini-3.8-flash')")
+    o1_same = jsjson("__StoryWeb.summaryAttemptOptions(1, 'google/gemini-3-flash-preview')")
+    check("summaryAttemptOptions(0) → maxTokens 4200, minimal, exclude true, no model override",
+          o0 == {"temperature": 0.2, "maxTokens": 4200, "reasoningMode": "minimal", "reasoningExclude": True}, str(o0))
+    check("summaryAttemptOptions(1) on another model → fallback gemini-3-flash-preview + 4500 tokens",
+          o1.get("model") == "google/gemini-3-flash-preview" and o1.get("maxTokens") == 4500
+          and o1.get("reasoningMode") == "minimal" and o1.get("reasoningExclude") is True, str(o1))
+    check("summaryAttemptOptions(1) already on fallback model → no model override, 4500 tokens",
+          "model" not in o1_same and o1_same.get("maxTokens") == 4500, str(o1_same))
+
+    sc_body = _block(app_src, "async function summarizeChunk(chunkMsgs, chunkTurns)", "async function applySummaryResult")
+    check("summarizeChunk uses summaryAttemptOptions(attempt, state.settings.model) and old 2600/auto options are gone",
+          "callOnce(msgsToSend, summaryAttemptOptions(attempt, state.settings.model))" in sc_body
+          and "maxTokens: 2600" not in sc_body and "reasoningMode: 'auto'" not in sc_body)
+
+    sp_body = _block(app_src, "async function summarizePending(manual)", "var SUMMARY_FALLBACK_MODEL")
+    check("summarizePending processes up to 4 turns per chunk inside the while loop",
+          "var chunkTurns = turns.slice(0, 4);" in sp_body
+          and "var chunkMsgs = fresh.filter(function (m) { return chunkTurns.indexOf(m.turnNum) !== -1; });" in sp_body
+          and "await summarizeChunk(chunkMsgs, chunkTurns);" in sp_body, sp_body[:260])
+
+    call_fn = _block(app_src, "async function callOnce(messages, opts)", "/* ---------------- 컨텍스트 조립")
+    check("callOnce honors per-call model override (opts.model) for fallback",
+          "var model = opts.model || state.settings.model;" in call_fn
+          and "buildPayload(model, messages, {" in call_fn)
 
     # ------------------------------------------------------------------
     print("\n============================================")

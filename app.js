@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.2';
+var APP_VERSION = '1.3.3';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -1574,7 +1574,8 @@ async function callOnce(messages, opts) {
   if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
     throw new Error('OpenRouter API 키가 필요해요. ☰ 설정에서 입력해 주세요.');
   }
-  var payload = buildPayload(state.settings.model, messages, {
+  var model = opts.model || state.settings.model;
+  var payload = buildPayload(model, messages, {
     temperature: opts.temperature != null ? opts.temperature : state.settings.temperature,
     maxTokens: opts.maxTokens != null ? opts.maxTokens : state.settings.maxTokens,
     reasoningMode: opts.reasoningMode != null ? opts.reasoningMode : state.settings.reasoningMode,
@@ -1859,11 +1860,75 @@ function onInputKeydown(e) {
   }
 }
 
+/* ---------------- 입력창 자동 높이 (v1.3.3: iOS 흔들림 방지) ----------------
+   예전에는 매 입력마다 라이브 textarea 높이를 풀어 1줄로 접었다가 다시 펴서,
+   sticky 하단 입력창이 흔들리고 iOS 뷰포트가 튀었다.
+   이제는 같은 스타일의 오프스크린 미러 textarea에서 목표 높이를 재고,
+   높이가 실제로 바뀔 때만 한 번 쓴다(라이브 입력창은 절대 접지 않는다). */
+var INPUT_MIN_HEIGHT = 24;
+var INPUT_MAX_HEIGHT = 150;
+var inputMirrorEl = null;
+var lastInputHeight = 0;
+var INPUT_MIRROR_PROPS = ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
+  'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth',
+  'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
+  'wordSpacing', 'textIndent', 'wordBreak', 'overflowWrap', 'whiteSpace'];
+
+function clampInputHeight(h) {
+  var n = Number(h);
+  if (!isFinite(n) || n <= 0) return INPUT_MIN_HEIGHT;
+  return Math.max(INPUT_MIN_HEIGHT, Math.min(INPUT_MAX_HEIGHT, Math.round(n)));
+}
+
+function getInputMirror() {
+  if (inputMirrorEl && inputMirrorEl.parentNode) return inputMirrorEl;
+  if (typeof document === 'undefined' || !document.createElement || !document.body) return null;
+  var el = document.createElement('textarea');
+  el.className = 'input-mirror';
+  el.setAttribute('aria-hidden', 'true');
+  el.setAttribute('tabindex', '-1');
+  el.rows = 1;
+  el.readOnly = true;
+  document.body.appendChild(el);
+  inputMirrorEl = el;
+  return el;
+}
+
+function measureInputHeight() {
+  var ta = dom.input;
+  var mirror = getInputMirror();
+  if (mirror && typeof window !== 'undefined' && window.getComputedStyle) {
+    var cs = window.getComputedStyle(ta);
+    var w = cs.width;
+    if (w && w !== 'auto' && parseFloat(w) > 0) {
+      for (var i = 0; i < INPUT_MIRROR_PROPS.length; i++) {
+        var p = INPUT_MIRROR_PROPS[i];
+        mirror.style[p] = cs[p];
+      }
+      mirror.style.height = '1px';
+      mirror.value = ta.value;
+      return clampInputHeight(mirror.scrollHeight);
+    }
+  }
+  // 미러를 쓸 수 없을 때: 라이브 입력창을 접지 않고, 지금보다 커질 때만 scrollHeight로 잰다.
+  var live = ta.scrollHeight || 0;
+  if (live > (ta.clientHeight || 0)) return clampInputHeight(live);
+  return lastInputHeight || clampInputHeight(ta.clientHeight || 0);
+}
+
 function autoGrowInput() {
   if (!dom.input) return;
-  dom.input.style.height = 'auto';
-  var h = Math.min(dom.input.scrollHeight, 150);
-  dom.input.style.height = Math.max(24, h) + 'px';
+  var ta = dom.input;
+  if (ta.clientWidth === 0) return; // 숨겨진 상태(폭 0)에서는 건드리지 않는다
+  var currentH = lastInputHeight || parseFloat(ta.style.height) || ta.offsetHeight || 0;
+  var targetH = measureInputHeight();
+  if (!targetH) return;
+  if (currentH && Math.abs(targetH - currentH) < 0.5) return; // 높이가 그대로면 아무것도 쓰지 않는다
+  var y = getWindowScrollY();
+  ta.style.height = targetH + 'px';
+  lastInputHeight = targetH;
+  // 줄이 늘거나 줄 때 문서 스크롤이 딸려 점프하지 않도록 위치를 지킨다.
+  if (getWindowScrollY() !== y) setWindowScrollY(y);
 }
 
 function insertActionMark() {
@@ -2189,6 +2254,19 @@ async function summarizePending(manual) {
   }
 }
 
+var SUMMARY_FALLBACK_MODEL = 'google/gemini-3-flash-preview';
+
+/* 기억 정리 요청 옵션: 추론 토큰이 JSON 예산을 먹지 않도록 minimal로 고정하고,
+   1차 실패(JSON 해석 불가) 시 2차는 안정적인 플래시 3 + 4500 토큰으로 다시 시도한다. */
+function summaryAttemptOptions(attempt, activeModel) {
+  var opts = { temperature: 0.2, maxTokens: 4200, reasoningMode: 'minimal', reasoningExclude: true };
+  if (attempt > 0) {
+    opts.maxTokens = 4500;
+    if (activeModel !== SUMMARY_FALLBACK_MODEL) opts.model = SUMMARY_FALLBACK_MODEL;
+  }
+  return opts;
+}
+
 async function summarizeChunk(chunkMsgs, chunkTurns) {
   var summariesAll = (state.memory.summaries || []).slice().sort(function (a, b) {
     return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
@@ -2246,7 +2324,7 @@ async function summarizeChunk(chunkMsgs, chunkTurns) {
     if (attempt > 0) {
       msgsToSend = baseMessages.concat([{ role: 'user', content: '방금 응답을 JSON으로 해석하지 못했다. 설명이나 코드 펜스 없이 위 출력 형식의 JSON 객체 하나만 다시 출력하라.' }]);
     }
-    var res = await callOnce(msgsToSend, { temperature: 0.2, maxTokens: 2600, reasoningMode: 'auto', reasoningExclude: true });
+    var res = await callOnce(msgsToSend, summaryAttemptOptions(attempt, state.settings.model));
     parsed = extractJson(res.content || '');
     if (parsed && typeof parsed !== 'object') parsed = null;
   }
@@ -3920,6 +3998,11 @@ if (typeof globalThis !== 'undefined') {
     renderBlockHtml: renderBlockHtml,
     APP_VERSION: APP_VERSION,
     buildReloadUrl: buildReloadUrl,
+    clampInputHeight: clampInputHeight,
+    summaryAttemptOptions: summaryAttemptOptions,
+    SUMMARY_FALLBACK_MODEL: SUMMARY_FALLBACK_MODEL,
+    INPUT_MIN_HEIGHT: INPUT_MIN_HEIGHT,
+    INPUT_MAX_HEIGHT: INPUT_MAX_HEIGHT,
     stripReloadParam: stripReloadParam,
     hasReloadParam: hasReloadParam,
     cleanReloadParamFromLocation: cleanReloadParamFromLocation,
