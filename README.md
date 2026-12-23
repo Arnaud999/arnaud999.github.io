@@ -8,7 +8,7 @@
 ## 특징
 
 - **순수 HTML/CSS/Vanilla JS** · 외부 CDN·프레임워크 없음 → GitHub Pages 그대로 동작
-- **아이폰 사파리 홈 화면 추가(PWA)** 대응: `viewport-fit=cover`, `env(safe-area-inset-*)`, `apple-mobile-web-app-*` 메타태그, `manifest.json`, 아이콘
+- **아이폰 사파리 홈 화면 추가(PWA)** 대응: `env(safe-area-inset-*)`, `apple-mobile-web-app-*` 메타태그(`status-bar-style=default`), `manifest.json`, 아이콘 (`viewport-fit=cover`는 홈 화면 독립 실행 시 상단 흐림을 유발해 사용하지 않음)
 - **실시간 스트리밍**: 브라우저에서 `https://openrouter.ai/api/v1/chat/completions`로 직접 `stream: true` SSE 호출 (10초 제한 없음) · 생성 중 `⏹ 정지` 버튼
 - **브라우저 로컬 저장**: API 키·시나리오·대화·기억 전부 IndexedDB(`my_story_web`)에만 저장. 서버·GitHub에 올라가지 않음.
 - **소설형 다크/라이트 모드**: 기본 다크(깊은 차콜). 대사 `"..."`는 또렷한 밝은 정자체, `*행동·심리*`는 은은한 기울임 회색(노란 이탤릭 금지).

@@ -526,7 +526,9 @@ def main():
 
     # ------------------------------------------------------------------
     section("6. HTML/CSS 요구사항")
-    check("viewport-fit=cover", 'viewport-fit=cover' in html)
+    check("viewport meta without viewport-fit=cover (avoids iOS standalone top blur)",
+          '<meta name="viewport" content="width=device-width, initial-scale=1">' in html
+          and 'viewport-fit=cover' not in html)
     check("apple-mobile-web-app-capable", 'name="apple-mobile-web-app-capable"' in html and 'content="yes"' in html)
     check("apple-mobile-web-app-status-bar-style default (not black-translucent)",
           'name="apple-mobile-web-app-status-bar-style" content="default"' in html
@@ -621,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=4", bool(re.search(r'href="style\.css\?v=4"', html)))
+    check("cache buster style.css?v=5", bool(re.search(r'href="style\.css\?v=5"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=5", bool(re.search(r'src="app\.js\?v=5"', html)))
+    check("cache buster app.js?v=6", bool(re.search(r'src="app\.js\?v=6"', html)))
     check("header has story switcher button",
           'id="btnStories"' in html and "'btnStories'" in app_src
           and "dom.btnStories.addEventListener('click', openStories)" in app_src)
