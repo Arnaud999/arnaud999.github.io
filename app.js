@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.3';
+var APP_VERSION = '1.3.4';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -748,7 +748,8 @@ var state = {
 var DOM_IDS = [
   'btnSettings', 'btnStories', 'modelSelect', 'btnTheme', 'btnMemory', 'memDot',
   'story', 'btnLoadOlder', 'messages', 'statusBar', 'statusText',
-  'suggestBar', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
+  'suggestBar', 'btnExpandInput', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
+  'expandModal', 'expandComposerSheet', 'expandInput', 'btnExpandAction', 'btnExpandClose', 'btnExpandSend',
   'welcome', 'btnLoadPreset', 'btnNewStory',
   'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
   'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
@@ -1373,6 +1374,7 @@ function updateBusyUI() {
   dom.btnSend.disabled = generating || state.summarizing;
   dom.btnSuggest.disabled = generating || state.summarizing || state.suggestLoading;
   dom.btnSummarize.disabled = state.summarizing || generating;
+  if (dom.btnExpandSend) dom.btnExpandSend.disabled = generating || state.summarizing;
 }
 
 function updateMemBadge() {
@@ -1839,6 +1841,10 @@ async function onSendClick() {
   if (!ensureApiKey()) return;
   dom.input.value = '';
   autoGrowInput();
+  startStreamingSend(text);
+}
+
+function startStreamingSend(text) {
   clearSuggestions();
   sendMessage(text).catch(function (e) {
     state.busy = false; state.streaming = false; updateBusyUI();
@@ -1860,11 +1866,14 @@ function onInputKeydown(e) {
   }
 }
 
-/* ---------------- 입력창 자동 높이 (v1.3.3: iOS 흔들림 방지) ----------------
+/* ---------------- 입력창 자동 높이 (v1.3.4: iOS 흔들림 방지) ----------------
    예전에는 매 입력마다 라이브 textarea 높이를 풀어 1줄로 접었다가 다시 펴서,
    sticky 하단 입력창이 흔들리고 iOS 뷰포트가 튀었다.
    이제는 같은 스타일의 오프스크린 미러 textarea에서 목표 높이를 재고,
-   높이가 실제로 바뀔 때만 한 번 쓴다(라이브 입력창은 절대 접지 않는다). */
+   높이가 실제로 바뀔 때만 한 번 쓴다(라이브 입력창은 절대 접지 않는다).
+   v1.3.4: 높이를 쓴 직후 window.scrollTo로 scrollY를 되돌리던 코드를 뺐다.
+   iOS 키보드가 열린 상태에서는 WebKit의 커서 추적 스크롤과 서로 밀어내며
+   5줄 이상에서 화면이 튀었기 때문이다. 이제 스크롤은 iOS에 맡긴다. */
 var INPUT_MIN_HEIGHT = 24;
 var INPUT_MAX_HEIGHT = 150;
 var inputMirrorEl = null;
@@ -1924,15 +1933,13 @@ function autoGrowInput() {
   var targetH = measureInputHeight();
   if (!targetH) return;
   if (currentH && Math.abs(targetH - currentH) < 0.5) return; // 높이가 그대로면 아무것도 쓰지 않는다
-  var y = getWindowScrollY();
   ta.style.height = targetH + 'px';
   lastInputHeight = targetH;
-  // 줄이 늘거나 줄 때 문서 스크롤이 딸려 점프하지 않도록 위치를 지킨다.
-  if (getWindowScrollY() !== y) setWindowScrollY(y);
+  // v1.3.4: 여기서 window.scrollTo로 scrollY를 되돌리지 않는다.
+  // iOS 키보드가 열린 상태에서는 커서 추적 스크롤과 충돌해 화면이 흔들린다.
 }
 
-function insertActionMark() {
-  var ta = dom.input;
+function wrapActionMark(ta) {
   if (!ta) return;
   var start = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
   var end = ta.selectionEnd == null ? ta.value.length : ta.selectionEnd;
@@ -1943,7 +1950,99 @@ function insertActionMark() {
   var caret = selected ? (start + insert.length) : (start + 1);
   try { ta.setSelectionRange(caret, caret); } catch (e) {}
   ta.focus();
+}
+
+function insertActionMark() {
+  wrapActionMark(dom.input);
   autoGrowInput();
+}
+
+/* ---------------- ⤢ 넓게 쓰기 편집기 (v1.3.4) ----------------
+   화면 전체를 덮는 고정(position: fixed) 레이아웃 안의 큰 textarea만 내부 스크롤한다.
+   sticky 입력창·자동 높이·문서 스크롤이 관여하지 않아 iOS 키보드에서도 흔들리지 않는다. */
+var expandOpen = false;
+
+function syncExpandViewport() {
+  if (!expandOpen || !dom.expandModal) return;
+  var vv = (typeof window !== 'undefined' && window.visualViewport) || null;
+  if (vv && typeof vv.height === 'number') {
+    dom.expandModal.style.height = Math.round(vv.height) + 'px';
+    dom.expandModal.style.top = Math.round(vv.offsetTop || 0) + 'px';
+    dom.expandModal.style.bottom = 'auto';
+  } else {
+    dom.expandModal.style.height = '';
+    dom.expandModal.style.top = '';
+    dom.expandModal.style.bottom = '';
+  }
+}
+
+function resetExpandViewport() {
+  if (!dom.expandModal) return;
+  dom.expandModal.style.height = '';
+  dom.expandModal.style.top = '';
+  dom.expandModal.style.bottom = '';
+}
+
+function openExpandEditor() {
+  if (!dom.expandModal || !dom.expandInput) return;
+  dom.expandInput.value = dom.input ? dom.input.value : '';
+  expandOpen = true;
+  dom.expandModal.hidden = false;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.add('expand-open');
+  }
+  syncExpandViewport();
+  try { dom.expandInput.focus(); } catch (e) {}
+  try {
+    var len = dom.expandInput.value.length;
+    dom.expandInput.setSelectionRange(len, len);
+    dom.expandInput.scrollTop = dom.expandInput.scrollHeight;
+  } catch (e2) {}
+}
+
+function closeExpandEditor(keepDraft) {
+  if (!expandOpen) return;
+  if (keepDraft !== false && dom.expandInput && dom.input) {
+    dom.input.value = dom.expandInput.value;
+    autoGrowInput();
+  }
+  expandOpen = false;
+  dom.expandModal.hidden = true;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.remove('expand-open');
+  }
+  resetExpandViewport();
+  try { dom.expandInput.blur(); } catch (e) {}
+}
+
+function insertExpandActionMark() {
+  wrapActionMark(dom.expandInput);
+}
+
+function onExpandSendClick() {
+  if (!expandOpen || !dom.expandInput || !dom.input) return;
+  if (state.busy || state.streaming) return;
+  if (state.summarizing) { showToast('기억 정리를 마친 뒤에 보내 주세요.'); return; }
+  var text = dom.expandInput.value.trim();
+  if (!text) return;
+  if (text === '/상태') {
+    dom.expandInput.value = '';
+    dom.input.value = '';
+    closeExpandEditor(false);
+    autoGrowInput();
+    addStatusExchange();
+    return;
+  }
+  if (!(state.settings.apiKey && state.settings.apiKey.trim())) {
+    closeExpandEditor(true); // 입력한 글은 #input에 남기고 설정 시트를 연다
+    ensureApiKey();
+    return;
+  }
+  dom.expandInput.value = '';
+  dom.input.value = '';
+  closeExpandEditor(false);
+  autoGrowInput();
+  startStreamingSend(text);
 }
 
 /* ---------------- 메시지 액션 ---------------- */
@@ -3751,6 +3850,23 @@ function bindGlobalEvents() {
   dom.btnSend.addEventListener('click', onSendClick);
   dom.btnStop.addEventListener('click', stopStreaming);
   dom.btnAction.addEventListener('click', insertActionMark);
+  dom.btnExpandInput.addEventListener('click', openExpandEditor);
+  dom.btnExpandAction.addEventListener('click', insertExpandActionMark);
+  dom.btnExpandClose.addEventListener('click', function () { closeExpandEditor(true); });
+  dom.btnExpandSend.addEventListener('click', onExpandSendClick);
+  dom.expandModal.addEventListener('click', function (ev) {
+    if (ev.target === dom.expandModal) closeExpandEditor(true);
+  });
+  dom.expandInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && (ev.metaKey || ev.ctrlKey)) {
+      ev.preventDefault();
+      onExpandSendClick();
+    }
+  });
+  if (typeof window !== 'undefined' && window.visualViewport) {
+    window.visualViewport.addEventListener('resize', syncExpandViewport);
+    window.visualViewport.addEventListener('scroll', syncExpandViewport);
+  }
   dom.btnSuggest.addEventListener('click', onSuggestClick);
   dom.input.addEventListener('input', autoGrowInput);
   dom.input.addEventListener('keydown', onInputKeydown);
@@ -3858,6 +3974,10 @@ function bindGlobalEvents() {
     if (ev.key !== 'Escape') return;
     if (state.modal) {
       state.modal.finish(state.modal.isPrompt ? null : false);
+      return;
+    }
+    if (expandOpen) {
+      closeExpandEditor(true); // 작성 중인 글은 #input에 남긴다
       return;
     }
     closeSheet('settingsSheet');
@@ -4007,7 +4127,15 @@ if (typeof globalThis !== 'undefined') {
     hasReloadParam: hasReloadParam,
     cleanReloadParamFromLocation: cleanReloadParamFromLocation,
     clearAppCaches: clearAppCaches,
-    forceReload: forceReload
+    forceReload: forceReload,
+    dom: dom,
+    openExpandEditor: openExpandEditor,
+    closeExpandEditor: closeExpandEditor,
+    syncExpandViewport: syncExpandViewport,
+    wrapActionMark: wrapActionMark,
+    insertActionMark: insertActionMark,
+    insertExpandActionMark: insertExpandActionMark,
+    onExpandSendClick: onExpandSendClick
   };
 }
 

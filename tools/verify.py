@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=11", bool(re.search(r'href="style\.css\?v=11"', html)))
+    check("cache buster style.css?v=12", bool(re.search(r'href="style\.css\?v=12"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=13", bool(re.search(r'src="app\.js\?v=13"', html)))
+    check("cache buster app.js?v=14", bool(re.search(r'src="app\.js\?v=14"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.3.3 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.3.3" in html)
-    check("app.js APP_VERSION bumped to 1.3.3", "var APP_VERSION = '1.3.3';" in app_src)
+    check("html has version caption 버전 v1.3.4 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.4" in html)
+    check("app.js APP_VERSION bumped to 1.3.4", "var APP_VERSION = '1.3.4';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1399,7 +1399,7 @@ def main():
     section("16. v1.3.3 — 입력창 줄바꿈 흔들림 수정 (zero-collapse autoGrowInput)")
 
     # (1) autoGrowInput은 라이브 입력창 높이를 절대 'auto'로 접지 않는다
-    ag_fn = _block(app_src, "function autoGrowInput()", "function insertActionMark()")
+    ag_fn = _block(app_src, "function autoGrowInput()", "function wrapActionMark")
     check("autoGrowInput never collapses live input to height 'auto'",
           bool(ag_fn) and not re.search(r"style\.height\s*=\s*['\"]auto['\"]", ag_fn),
           ag_fn[:300])
@@ -1411,8 +1411,8 @@ def main():
     check("autoGrowInput skips write when height unchanged (targetH vs currentH)",
           "var currentH = lastInputHeight || parseFloat(ta.style.height) || ta.offsetHeight || 0;" in ag_fn
           and "if (currentH && Math.abs(targetH - currentH) < 0.5) return;" in ag_fn)
-    check("autoGrowInput preserves window scrollY around height change",
-          "var y = getWindowScrollY();" in ag_fn and "if (getWindowScrollY() !== y) setWindowScrollY(y);" in ag_fn)
+    check("autoGrowInput does NOT call setWindowScrollY (v1.3.4: stops fighting iOS caret scroll)",
+          "setWindowScrollY" not in ag_fn and "getWindowScrollY" not in ag_fn, ag_fn)
     check("autoGrowInput ignores hidden input (clientWidth 0)",
           "if (ta.clientWidth === 0) return;" in ag_fn)
 
@@ -1507,6 +1507,167 @@ def main():
     check("callOnce honors per-call model override (opts.model) for fallback",
           "var model = opts.model || state.settings.model;" in call_fn
           and "buildPayload(model, messages, {" in call_fn)
+
+    # ------------------------------------------------------------------
+    section("18. v1.3.4 — 넓게 쓰기 편집기(⤢) · iOS 흔들림 보완")
+
+    # (1) autoGrowInput: 스크롤 강제 복원 제거 · 미러 측정 유지
+    ag_fn2 = _block(app_src, "function autoGrowInput()", "function wrapActionMark")
+    check("v1.3.4: autoGrowInput drops the scrollY restore (no setWindowScrollY/getWindowScrollY call)",
+          bool(ag_fn2) and "setWindowScrollY" not in ag_fn2 and "getWindowScrollY" not in ag_fn2, ag_fn2)
+    check("v1.3.4: autoGrowInput keeps zero-collapse mirror measurement and single height write",
+          "ta.style.height = targetH + 'px';" in ag_fn2
+          and "clampInputHeight(mirror.scrollHeight)" in _block(app_src, "function measureInputHeight()", "function autoGrowInput()"))
+
+    # (2) HTML: ⤢ 버튼 · 넓게 쓰기 모달
+    m_composer = re.search(r'<footer id="composer">(.*?)</footer>', html, re.S)
+    composer_html = m_composer.group(1) if m_composer else ""
+    check("#composer has compact monochrome ⤢ button #btnExpandInput",
+          'id="btnExpandInput"' in composer_html and "⤢" in composer_html
+          and 'aria-label="넓게 쓰기"' in composer_html and 'class="mini-btn expand-btn"' in composer_html)
+    check("⤢ button sits inside .input-row right before *행동*",
+          composer_html.find('id="btnExpandInput"') != -1
+          and composer_html.find('id="btnExpandInput"') < composer_html.find('id="btnAction"') < composer_html.find('id="input"'))
+    check("html has #expandModal > #expandComposerSheet with #expandInput and header/footer buttons",
+          all(t in html for t in ['id="expandModal"', 'id="expandComposerSheet"', 'id="expandInput"',
+                                  'id="btnExpandAction"', 'id="btnExpandClose"', 'id="btnExpandSend"']))
+    check("expand modal header = 글쓰기 + *행동* + 접기, footer = 전송 ➤",
+          ">글쓰기<" in html and ">접기<" in html and "전송 ➤" in html
+          and 'id="btnExpandAction"' in html and ">*행동*</button>" in html)
+    check("expand modal markup is outside #composerWrap and before welcome overlay",
+          html.find('id="composerWrap"') < html.find('id="expandModal"') < html.find('id="welcome"'))
+    dom_ids_literal = re.findall(r"'([A-Za-z0-9_]+)'", re.findall(r"var DOM_IDS = \[(.*?)\];", app_src, re.S)[0])
+    check("DOM_IDS includes expand editor ids",
+          all(i in dom_ids_literal for i in ["btnExpandInput", "expandModal", "expandComposerSheet",
+                                             "expandInput", "btnExpandAction", "btnExpandClose", "btnExpandSend"]))
+
+    # (3) CSS: fixed inset 0 z-index 80 · 내부 스크롤만 · 16px · no sticky
+    m_exp_css = re.search(r"#expandModal\s*\{([^}]*)\}", css, re.S)
+    exp_css = m_exp_css.group(1) if m_exp_css else ""
+    check("#expandModal is position: fixed; inset: 0; z-index: 80; background: var(--bg)",
+          "position: fixed;" in exp_css and "inset: 0;" in exp_css
+          and "z-index: 80;" in exp_css and "background: var(--bg);" in exp_css, exp_css[:200])
+    exp_input_matches = re.findall(r"#expandInput\s*\{([^}]*)\}", css, re.S)
+    exp_input_css = next((m for m in exp_input_matches if "flex:" in m), exp_input_matches[0] if exp_input_matches else "")
+    fs_exp = re.search(r"font-size\s*:\s*([0-9.]+)px", exp_input_css)
+    check("#expandInput is flex 1 1 auto with min-height 0 and internal scroll only",
+          "flex: 1 1 auto;" in exp_input_css and "min-height: 0;" in exp_input_css
+          and "overflow-y: auto;" in exp_input_css and "resize: none;" in exp_input_css, exp_input_css[:240])
+    check("#expandInput font-size >= 16px (no iOS focus zoom) and not sticky/fixed",
+          bool(fs_exp) and float(fs_exp.group(1)) >= 16
+          and "position: sticky" not in exp_input_css and "position: fixed" not in exp_input_css)
+    check("css locks background document scroll while expand editor is open",
+          "html.expand-open, html.expand-open body { overflow: hidden; }" in css)
+    check("css styles expand header/foot/send/button and hidden state",
+          ".expand-head {" in css and ".expand-foot {" in css and ".expand-send {" in css
+          and ".expand-btn {" in css and "#expandModal[hidden] { display: none; }" in css)
+
+    # (4) app.js: 모달 열기/닫기/전송/헬퍼/이벤트
+    exp_open_fn = _block(app_src, "function openExpandEditor()", "function closeExpandEditor(")
+    exp_close_fn = _block(app_src, "function closeExpandEditor(keepDraft)", "function insertExpandActionMark()")
+    exp_send_fn = _block(app_src, "function onExpandSendClick()", "/* ---------------- 메시지 액션")
+    check("openExpandEditor copies #input text into #expandInput, reveals modal, focuses, marks html.expand-open",
+          "dom.expandInput.value = dom.input ? dom.input.value : '';" in exp_open_fn
+          and "dom.expandModal.hidden = false;" in exp_open_fn
+          and "dom.expandInput.focus()" in exp_open_fn
+          and "classList.add('expand-open')" in exp_open_fn)
+    check("closeExpandEditor(keepDraft) syncs #expandInput → #input, calls autoGrowInput(), hides modal",
+          "dom.input.value = dom.expandInput.value;" in exp_close_fn and "autoGrowInput();" in exp_close_fn
+          and "dom.expandModal.hidden = true;" in exp_close_fn
+          and "classList.remove('expand-open')" in exp_close_fn)
+    check("onExpandSendClick sends directly (startStreamingSend/sendMessage), closes modal, clears #input & #expandInput",
+          "dom.expandInput.value = '';" in exp_send_fn and "dom.input.value = '';" in exp_send_fn
+          and "closeExpandEditor(false);" in exp_send_fn and "startStreamingSend(text);" in exp_send_fn)
+    check("onExpandSendClick handles /상태 · missing API key (keeps draft) · busy guards",
+          "text === '/상태'" in exp_send_fn and "closeExpandEditor(true);" in exp_send_fn
+          and "ensureApiKey();" in exp_send_fn and "state.busy || state.streaming" in exp_send_fn)
+    check("startStreamingSend is shared by onSendClick and onExpandSendClick",
+          "function startStreamingSend(text)" in app_src
+          and app_src.count("startStreamingSend(text);") == 2)
+    check("expand *행동* helper wraps selection via wrapActionMark(dom.expandInput)",
+          "function insertExpandActionMark() {\n  wrapActionMark(dom.expandInput);\n}" in app_src
+          and "function insertActionMark() {\n  wrapActionMark(dom.input);\n  autoGrowInput();\n}" in app_src)
+    check("expand editor has no input→autoGrowInput binding (never auto-resizes)",
+          "dom.expandInput.addEventListener('input'" not in app_src
+          and "expandInput.style.height" not in app_src)
+    check("events bound: ⤢ open, *행동*, 접기, 전송, backdrop close, Escape close keeping draft",
+          "dom.btnExpandInput.addEventListener('click', openExpandEditor);" in app_src
+          and "dom.btnExpandAction.addEventListener('click', insertExpandActionMark);" in app_src
+          and "dom.btnExpandClose.addEventListener('click', function () { closeExpandEditor(true); });" in app_src
+          and "dom.btnExpandSend.addEventListener('click', onExpandSendClick);" in app_src
+          and "if (ev.target === dom.expandModal) closeExpandEditor(true);" in app_src
+          and "if (expandOpen) {\n      closeExpandEditor(true);" in app_src)
+    check("visualViewport sync keeps the modal fitted above the iOS keyboard",
+          "window.visualViewport" in app_src and "vv.height" in app_src and "vv.offsetTop" in app_src
+          and "window.visualViewport.addEventListener('resize', syncExpandViewport);" in app_src)
+    check("updateBusyUI also disables #btnExpandSend while generating/summarizing",
+          "if (dom.btnExpandSend) dom.btnExpandSend.disabled = generating || state.summarizing;" in app_src)
+
+    # (5) 기능 테스트: 초안 동기화 · *행동* 감싸기 · 닫기 보존 · 전송
+    fctx.eval(r"""
+    globalThis.__mkEl = function () {
+      return {
+        value: '', hidden: true, style: {}, scrollTop: 0, scrollHeight: 0,
+        clientWidth: 0, offsetHeight: 0, selectionStart: 0, selectionEnd: 0, focused: false,
+        classList: { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } },
+        setSelectionRange: function (a, b) { this.selectionStart = a; this.selectionEnd = b; },
+        focus: function () { this.focused = true; },
+        blur: function () { this.focused = false; }
+      };
+    };
+    if (!document.documentElement.classList) {
+      document.documentElement.classList = { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } };
+    }
+    __StoryWeb.dom.input = __mkEl();
+    __StoryWeb.dom.expandInput = __mkEl();
+    __StoryWeb.dom.expandModal = __mkEl();
+    __StoryWeb.dom.expandModal.hidden = true;
+    __StoryWeb.dom.input.value = '다섯 줄 초안\n둘째 줄\n셋째 줄';
+    __StoryWeb.openExpandEditor();
+    """)
+    check("openExpandEditor: #expandInput gets #input draft, modal shown, focused, html.expand-open added",
+          fjs("__StoryWeb.dom.expandInput.value === __StoryWeb.dom.input.value")
+          and fjs("__StoryWeb.dom.expandModal.hidden === false")
+          and fjs("__StoryWeb.dom.expandInput.focused === true")
+          and fjs("document.documentElement.classList.contains('expand-open')"))
+
+    fctx.eval("__StoryWeb.dom.expandInput.value = '안녕 세상'; __StoryWeb.dom.expandInput.setSelectionRange(0, 2); __StoryWeb.insertExpandActionMark();")
+    check("*행동* helper wraps selection on #expandInput in *...* with caret after closing star",
+          fjs("__StoryWeb.dom.expandInput.value") == "*안녕* 세상"
+          and fjs("__StoryWeb.dom.expandInput.selectionStart") == 4
+          and fjs("__StoryWeb.dom.expandInput.selectionEnd") == 4,
+          str((fjs("__StoryWeb.dom.expandInput.value"), fjs("__StoryWeb.dom.expandInput.selectionStart"))))
+    fctx.eval("__StoryWeb.dom.expandInput.value = '끝에 추가'; __StoryWeb.dom.expandInput.setSelectionRange(5, 5); __StoryWeb.insertExpandActionMark();")
+    check("*행동* helper with empty selection inserts ** with caret inside",
+          fjs("__StoryWeb.dom.expandInput.value") == "끝에 추가**"
+          and fjs("__StoryWeb.dom.expandInput.selectionStart") == 6,
+          str((fjs("__StoryWeb.dom.expandInput.value"), fjs("__StoryWeb.dom.expandInput.selectionStart"))))
+
+    fctx.eval("__StoryWeb.dom.expandInput.value = '고친 초안\\n둘째'; __StoryWeb.closeExpandEditor(true);")
+    check("closeExpandEditor(true) syncs draft back to #input, hides modal, removes html.expand-open",
+          fjs("__StoryWeb.dom.input.value") == "고친 초안\n둘째"
+          and fjs("__StoryWeb.dom.expandModal.hidden === true")
+          and fjs("document.documentElement.classList.contains('expand-open') === false")
+          and fjs("__StoryWeb.dom.expandInput.focused === false"))
+
+    fctx.eval("__StoryWeb.dom.input.value = '닫힌 뒤 초안'; __StoryWeb.dom.expandInput.value = '보내면 안 됨'; __StoryWeb.onExpandSendClick();")
+    check("onExpandSendClick is a no-op while modal is closed", fjs("__StoryWeb.dom.input.value") == "닫힌 뒤 초안")
+
+    # 전송: 임시 이야기를 만들어 넓게 쓰기 창에서 바로 전송
+    send_sid = js_async(fctx, "__StoryWeb.createScenario({title:'넓게 쓰기 테스트'})")
+    fjs("__StoryWeb.state.settings.apiKey = 'sk-or-test';")
+    fctx.eval("__StoryWeb.dom.input.value = '원래 초안'; __StoryWeb.openExpandEditor(); __StoryWeb.dom.expandInput.value = '넓게 쓴 메시지입니다';")
+    check("before send: expand modal open with draft",
+          fjs("__StoryWeb.dom.expandModal.hidden === false") and fjs("__StoryWeb.dom.expandInput.value") == "넓게 쓴 메시지입니다")
+    js_async(fctx, "Promise.resolve(__StoryWeb.onExpandSendClick())")
+    pump(fctx)
+    check("send from expand modal: modal closed, #input & #expandInput cleared",
+          fjs("__StoryWeb.dom.expandModal.hidden === true")
+          and fjs("__StoryWeb.dom.input.value === ''") and fjs("__StoryWeb.dom.expandInput.value === ''"),
+          str((fjs("__StoryWeb.dom.expandModal.hidden"), fjs("__StoryWeb.dom.input.value"), fjs("__StoryWeb.dom.expandInput.value"))))
+    sent_msgs = js_async(fctx, "__StoryWeb.getAllMessages(" + str(send_sid) + ").then(function(m){ return m.map(function(x){ return x.role + ':' + x.content; }); })")
+    check("send from expand modal wrote the user message directly via sendMessage",
+          any(s == "user:넓게 쓴 메시지입니다" for s in sent_msgs), str(sent_msgs[:4]))
 
     # ------------------------------------------------------------------
     print("\n============================================")

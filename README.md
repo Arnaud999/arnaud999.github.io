@@ -41,7 +41,8 @@
 - **요약·연대기 접이식 서랍 (v1.3.2)**: 연대기·구간 요약 각 항목을 `<details>` 서랍으로(턴 범위 + 내용 미리보기 요약줄), 최신 2개만 펼치고 나머지는 접힌 상태. 편집·삭제 버튼은 서랍 안에서 그대로 동작
 - **입력창 줄바꿈 흔들림 수정 (v1.3.3)**: `autoGrowInput()`이 라이브 입력창 높이를 `auto`로 접지 않고, 같은 스타일의 오프스크린 미러 textarea로 목표 높이를 재어 실제로 바뀔 때만 한 번 쓴다. 높이가 바뀌어도 `window.scrollY`를 지키고, `#composerWrap`·`#story`에 `overflow-anchor: none`, 모바일 `#input`·`.edit-box textarea`는 16px 고정(iOS 포커스 확대 방지)
 - **자동 기억 정리 안정화 (v1.3.3)**: `summarizeChunk`의 요약 요청을 `maxTokens 4200` + `reasoningMode: 'minimal'`(추론 토큰이 JSON 예산을 먹지 않게)로 올리고, 1차 응답 JSON 해석 실패 시 2차는 안정적인 `google/gemini-3-flash-preview` + `4500` 토큰으로 재시도. `summarizePending`은 4턴씩 끊어 처리해 8턴 일괄 요약보다 JSON이 잘리지 않음
-- **버전 (v1.3.3)**: `APP_VERSION = 1.3.3`, 캐시 버스터 `style.css?v=11` · `app.js?v=13`
+- **넓게 쓰기 편집기 · iOS 흔들림 보완 (v1.3.4)**: `autoGrowInput()`에서 높이를 바꾼 직후 `window.scrollTo`로 scrollY를 되돌리던 코드를 제거(iOS 키보드 커서 추적 스크롤과 충돌해 5줄 이상에서 화면이 튀던 원인). 입력창 왼쪽 `⤢` 버튼을 누르면 화면 고정(`position: fixed; inset: 0; z-index: 80`) `#expandModal`/`#expandComposerSheet`의 큰 `#expandInput`이 열려 장문을 흔들림 없이 작성. 헤더 `글쓰기` + `*행동*`(선택 감싸기, 커서를 별표 안에) + `접기`(초안을 `#input`으로 동기화 후 `autoGrowInput()`), 푸터 `전송 ➤`(바로 전송하고 모달을 닫으며 두 입력창을 비움). `접기`·Escape·바깥 클릭은 초안 보존, `visualViewport`에 맞춰 키보드 위로 고정, 자동 높이·내부 스크롤만 사용
+- **버전 (v1.3.4)**: `APP_VERSION = 1.3.4`, 캐시 버스터 `style.css?v=12` · `app.js?v=14`
 - **기억 시트 정렬 (v1.3.0)**: 사건 탭은 중요도 `높음` 사건을 맨 위로(같은 중요도는 최근 턴 → 최근 id 순). 인물 탭은 카드의 `⭐/☆` 버튼으로 중요 인물을 `pinned`/`important`로 저장해 맨 위 고정, 고정이 없으면 현재 시점(`current`) → 거울(`mirror`) → 세계관(`lore`) 순서에 기록이 풍부한 카드(사실·관계성·특징) 우선. 표시 순서만 바꾸고 `buildContext()` 프롬프트 조립 순서는 그대로
 
 ## 파일 구조

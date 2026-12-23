@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <title>스토리 스튜디오</title>
-  <link rel="stylesheet" href="style.css?v=11">
+  <link rel="stylesheet" href="style.css?v=12">
 </head>
 <body>
 <div id="app">
@@ -52,6 +52,7 @@
     <!-- 입력창: 1겹 플랫 -->
     <footer id="composer">
       <div class="input-row">
+        <button id="btnExpandInput" class="mini-btn expand-btn" type="button" title="넓게 쓰기" aria-label="넓게 쓰기">⤢</button>
         <button id="btnAction" class="mini-btn" type="button" title="행동·심리를 *별표*로 감싸기">*행동*</button>
         <textarea id="input" rows="1" placeholder="행동이나 대사를 입력하세요…" enterkeyhint="send" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
         <button id="btnSuggest" class="mini-btn" type="button" title="추천 대답 3개" aria-label="추천 대답">💡</button>
@@ -60,6 +61,22 @@
       </div>
     </footer>
   </div>
+</div>
+
+<!-- ⤢ 넓게 쓰기 편집기 (고정 레이아웃 · 내부 스크롤만, iOS 흔들림 없음) -->
+<div id="expandModal" class="expand-modal" hidden>
+  <section id="expandComposerSheet" class="expand-sheet" role="dialog" aria-modal="true" aria-label="넓게 쓰기">
+    <header class="expand-head">
+      <h2>글쓰기</h2>
+      <button id="btnExpandAction" class="mini-btn" type="button" title="행동·심리를 *별표*로 감싸기">*행동*</button>
+      <span class="sheet-spacer"></span>
+      <button id="btnExpandClose" class="mini-btn expand-close" type="button" aria-label="접기">접기</button>
+    </header>
+    <textarea id="expandInput" placeholder="행동이나 대사를 마음껏 입력하세요…" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+    <footer class="expand-foot">
+      <button id="btnExpandSend" class="btn primary expand-send" type="button">전송 ➤</button>
+    </footer>
+  </section>
 </div>
 
 <!-- 첫 방문 환영 화면 -->
@@ -189,7 +206,7 @@
     <div class="reload-section">
       <button id="btnForceReload" class="btn" type="button">🔄 최신 버전 새로고침</button>
       <p class="hint reload-hint">업데이트가 있을 때 눌러 주세요. 홈 화면 아이콘을 지우지 않아도 서버의 최신 버전을 다시 불러오고, 대화·기억·API 키는 그대로 남아 있어요.</p>
-      <p id="appVersion" class="hint version-caption">버전 v1.3.3</p>
+      <p id="appVersion" class="hint version-caption">버전 v1.3.4</p>
     </div>
 
     <p class="hint app-info">스토리 스튜디오 v1.3 · 정적 GitHub Pages · 외부 CDN 없음<br>API 키·대화·기억은 이 브라우저의 IndexedDB에만 저장됩니다.</p>
@@ -280,6 +297,6 @@
 
 <div id="toastWrap" aria-live="polite"></div>
 
-<script src="app.js?v=13"></script>
+<script src="app.js?v=14"></script>
 </body>
 </html>
