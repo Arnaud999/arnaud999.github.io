@@ -1011,6 +1011,55 @@ textarea { resize: vertical; line-height: 1.55; }
 .pin-btn.pinned { color: var(--warn); }
 .mem-card.pinned { border-color: var(--warn-line); }
 
+/* 기억 시트: 접을 수 있는 서랍 카드 (연대기·구간 요약·회수된 떡밥) */
+details.mem-details {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin-bottom: 10px;
+  padding: 0;
+}
+details.mem-details > summary {
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px 6px;
+  padding: 9px 12px;
+  font-size: 13px;
+  font-weight: 600;
+}
+details.mem-details > summary::after {
+  margin-left: auto;
+  flex: 0 0 auto;
+}
+details.mem-details[open] > summary {
+  border-bottom: 1px solid var(--line-soft);
+}
+details.mem-details .mem-details-body {
+  padding: 4px 12px 10px;
+}
+details.mem-details .mem-details-body .mem-card {
+  background: var(--bg-soft);
+  margin-bottom: 8px;
+}
+details.mem-details .mem-details-body .mem-card:last-child { margin-bottom: 0; }
+.mem-preview {
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 1.45;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+details.mem-details.resolved-drawer > summary { color: var(--muted); }
+details.mem-details.resolved-drawer > summary .count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
 .mem-card .field { margin: 6px 0; }
 .mem-card .field-grid { gap: 0 10px; }
 

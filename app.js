@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.1';
+var APP_VERSION = '1.3.2';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -2510,14 +2510,26 @@ function eventImportanceRank(imp) {
 }
 
 // 사건 탭: 중요도 '높음' → '보통' → 그 외, 같은 중요도면 최근 턴(내림차순) → 최근 id
+function compareImportanceTurnDesc(a, b) {
+  var ra = eventImportanceRank(a.importance), rb = eventImportanceRank(b.importance);
+  if (ra !== rb) return ra - rb;
+  var ta = a.turnNum || 0, tb = b.turnNum || 0;
+  if (ta !== tb) return tb - ta;
+  return (b.id || 0) - (a.id || 0);
+}
+
 function sortEventsForSheet(list) {
-  return (list || []).slice().sort(function (a, b) {
-    var ra = eventImportanceRank(a.importance), rb = eventImportanceRank(b.importance);
-    if (ra !== rb) return ra - rb;
-    var ta = a.turnNum || 0, tb = b.turnNum || 0;
-    if (ta !== tb) return tb - ta;
-    return (b.id || 0) - (a.id || 0);
-  });
+  return (list || []).slice().sort(compareImportanceTurnDesc);
+}
+
+// 떡밥 탭: 미회수·회수 모두 높음 → 보통, 같은 중요도면 최근 턴(내림차순) → 최근 id
+function sortForeshadowingForSheet(list) {
+  return (list || []).slice().sort(compareImportanceTurnDesc);
+}
+
+// 요약·연대기 탭: 최신 구간이 위로 (fromTurn → toTurn → id 모두 내림차순)
+function compareTurnRangeNewestFirst(a, b) {
+  return ((b.fromTurn || 0) - (a.fromTurn || 0)) || ((b.toTurn || 0) - (a.toTurn || 0)) || ((b.id || 0) - (a.id || 0));
 }
 
 function memWorldHtml() {
@@ -2599,8 +2611,8 @@ function memEventsHtml() {
 
 function memForeshadowingHtml() {
   var all = state.memory.foreshadowing || [];
-  var unresolved = sortUnresolved(all);
-  var resolved = all.filter(function (f) { return !!f.resolved; }).slice().reverse();
+  var unresolved = sortForeshadowingForSheet(all.filter(function (f) { return !f.resolved; }));
+  var resolved = sortForeshadowingForSheet(all.filter(function (f) { return !!f.resolved; }));
   function card(f) {
     var imp = f.importance || '보통';
     return '<div class="mem-card" data-fs-id="' + f.id + '">' +
@@ -2619,45 +2631,54 @@ function memForeshadowingHtml() {
       '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-fs">삭제</button></div>' +
       '</div>';
   }
-  var html = '<p class="hint mem-tip">미회수 떡밥은 중요도 높은 것부터 프롬프트에 자동으로 들어가요. 회수되면 체크해 두세요.</p>';
+  var html = '<p class="hint mem-tip">미회수 떡밥은 중요도 높은 것부터, 같은 중요도면 최근 턴부터 보여요. 회수되면 체크해 두세요. 회수된 떡밥은 맨 아래 접힌 서랍에 모여요.</p>';
   html += '<h3 class="sec-title">미회수 <span class="count">' + unresolved.length + '개</span></h3>';
   html += unresolved.length ? unresolved.map(card).join('') : '<p class="empty">미회수 떡밥이 없어요.</p>';
   html += '<button class="btn mem-add" type="button" data-mem-act="add-fs">＋ 떡밥 추가</button>';
-  html += '<h3 class="sec-title">회수 완료 <span class="count">' + resolved.length + '개</span></h3>';
-  html += resolved.length ? resolved.map(card).join('') : '<p class="empty">회수된 떡밥이 없어요.</p>';
+  if (resolved.length) {
+    html += '<details class="mem-details resolved-drawer" data-resolved-fs="1">' +
+      '<summary><span class="badge resolved">회수됨</span><b class="mem-name">회수된 떡밥</b><span class="count">' + resolved.length + '건</span></summary>' +
+      '<div class="mem-details-body">' + resolved.map(card).join('') + '</div></details>';
+  } else {
+    html += '<h3 class="sec-title">회수 완료 <span class="count">0개</span></h3>';
+    html += '<p class="empty">회수된 떡밥이 없어요.</p>';
+  }
   return html;
 }
 
 function memSummariesHtml() {
-  var sums = (state.memory.summaries || []).slice().sort(function (a, b) {
-    return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
-  });
-  var chrs = state.memory.chronicles || [];
+  var OPEN_NEWEST = 2;
+  var sums = (state.memory.summaries || []).slice().sort(compareTurnRangeNewestFirst);
+  var chrs = (state.memory.chronicles || []).slice().sort(compareTurnRangeNewestFirst);
   var pending = pendingTurns();
-  var html = '<p class="hint mem-tip">8턴마다 자동으로 정리되고, 요약이 10개를 넘으면 오래된 5개가 연대기 한 장으로 압축돼요. 위 <b>🧹 기억 정리</b> 버튼으로 바로 정리할 수 있어요.' +
+  var html = '<p class="hint mem-tip">8턴마다 자동으로 정리되고, 요약이 10개를 넘으면 오래된 5개가 연대기 한 장으로 압축돼요. 최신 ' + OPEN_NEWEST + '개만 펼쳐 두고 나머지는 서랍처럼 접혀 있어요. 위 <b>🧹 기억 정리</b> 버튼으로 바로 정리할 수 있어요.' +
     (pending > 0 ? (' 현재 미정리 <b>' + pending + '턴</b>.') : '') + '</p>';
 
   html += '<h3 class="sec-title">연대기 <span class="count">' + chrs.length + '개</span></h3>';
   if (!chrs.length) html += '<p class="empty">아직 압축된 연대기가 없어요.</p>';
-  chrs.forEach(function (c) {
-    html += '<div class="mem-card" data-chronicle-id="' + c.id + '">' +
-      '<div class="mem-card-head"><span class="badge">연대기</span><b class="mem-name">' + esc(c.turnRange || '') + '</b></div>' +
+  chrs.forEach(function (c, idx) {
+    html += '<details class="mem-details" data-chronicle-id="' + c.id + '"' + (idx < OPEN_NEWEST ? ' open' : '') + '>' +
+      '<summary><span class="badge">연대기</span><b class="mem-name">' + esc(c.turnRange || '') + '</b>' +
+      '<span class="mem-preview">' + esc(clip(c.content || '', 48)) + '</span></summary>' +
+      '<div class="mem-details-body">' +
       '<label class="field"><span>턴 범위</span><input type="text" data-chr="turnRange" value="' + esc(c.turnRange || '') + '"></label>' +
       '<label class="field"><span>내용</span><textarea rows="5" data-chr="content">' + esc(c.content || '') + '</textarea></label>' +
       '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-chronicle">저장</button>' +
-      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-chronicle">삭제</button></div></div>';
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-chronicle">삭제</button></div></div></details>';
   });
   html += '<button class="btn mem-add" type="button" data-mem-act="add-chronicle">＋ 연대기 직접 추가</button>';
 
   html += '<h3 class="sec-title">구간 요약 <span class="count">' + sums.length + '개</span></h3>';
   if (!sums.length) html += '<p class="empty">아직 요약이 없어요. 🧹 기억 정리를 눌러 만들어 보세요.</p>';
-  sums.forEach(function (s) {
-    html += '<div class="mem-card summary-card" data-summary-id="' + s.id + '">' +
-      '<div class="mem-card-head"><span class="badge">요약</span><b class="mem-name">' + esc(s.turnRange || '') + '</b></div>' +
+  sums.forEach(function (s, idx) {
+    html += '<details class="mem-details summary-card" data-summary-id="' + s.id + '"' + (idx < OPEN_NEWEST ? ' open' : '') + '>' +
+      '<summary><span class="badge">요약</span><b class="mem-name">' + esc(s.turnRange || '') + '</b>' +
+      '<span class="mem-preview">' + esc(clip(s.content || '', 48)) + '</span></summary>' +
+      '<div class="mem-details-body">' +
       '<label class="field"><span>턴 범위</span><input type="text" data-sum="turnRange" value="' + esc(s.turnRange || '') + '"></label>' +
       '<label class="field"><span>내용</span><textarea rows="4" data-sum="content">' + esc(s.content || '') + '</textarea></label>' +
       '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-summary">저장</button>' +
-      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-summary">삭제</button></div></div>';
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-summary">삭제</button></div></div></details>';
   });
   html += '<button class="btn mem-add" type="button" data-mem-act="add-summary">＋ 요약 직접 추가</button>';
   return html;
@@ -2922,7 +2943,7 @@ async function onMemoryClick(e) {
       await dbAdd('summaries', blankSum);
       await loadMemory();
       renderMemoryTab();
-      dom.memBody.scrollTop = dom.memBody.scrollHeight;
+      dom.memBody.scrollTop = 0;
       return;
     }
 
@@ -3848,6 +3869,9 @@ if (typeof globalThis !== 'undefined') {
     sortEventsForSheet: sortEventsForSheet,
     memEntitiesHtml: memEntitiesHtml,
     memEventsHtml: memEventsHtml,
+    memForeshadowingHtml: memForeshadowingHtml,
+    memSummariesHtml: memSummariesHtml,
+    sortForeshadowingForSheet: sortForeshadowingForSheet,
     onMemoryClick: onMemoryClick,
     reasoningEffortFor: reasoningEffortFor,
     buildPayload: buildPayload,

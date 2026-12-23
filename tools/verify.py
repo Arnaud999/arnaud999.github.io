@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=9", bool(re.search(r'href="style\.css\?v=9"', html)))
+    check("cache buster style.css?v=10", bool(re.search(r'href="style\.css\?v=10"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=11", bool(re.search(r'src="app\.js\?v=11"', html)))
+    check("cache buster app.js?v=12", bool(re.search(r'src="app\.js\?v=12"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.3.1 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.3.1" in html)
-    check("app.js APP_VERSION bumped to 1.3.1", "var APP_VERSION = '1.3.1';" in app_src)
+    check("html has version caption 버전 v1.3.2 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.2" in html)
+    check("app.js APP_VERSION bumped to 1.3.2", "var APP_VERSION = '1.3.2';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1302,6 +1302,98 @@ def main():
     check("entity facts capped at 30 with newest at the front (F01..F30)",
           capped_ent and len(capped_ent["facts"]) == 30 and capped_ent["facts"][0] == "F01" and capped_ent["facts"][29] == "F30",
           str((len(capped_ent["facts"]) if capped_ent else None, (capped_ent["facts"][:2] + capped_ent["facts"][-2:]) if capped_ent else None)))
+
+    # ------------------------------------------------------------------
+    section("15. 떡밥 탭 정렬·회수 서랍 · 요약·연대기 접이식 서랍")
+
+    # (1) 떡밥 정렬 순수 함수
+    fs_sorted = jsjson("__StoryWeb.sortForeshadowingForSheet(["
+                       "{id:1, importance:'보통', turnNum:40}, {id:2, importance:'높음', turnNum:10},"
+                       "{id:3, importance:'높음', turnNum:30}, {id:4, importance:'높음', turnNum:30},"
+                       "{id:5, importance:'낮음', turnNum:50}, {id:6, importance:'보통', turnNum:20}])")
+    check("sortForeshadowingForSheet: 높음 first, same importance turnNum desc then id desc",
+          [f["id"] for f in fs_sorted] == [4, 3, 2, 1, 6, 5], str([f["id"] for f in fs_sorted]))
+
+    # (2) 떡밥 탭 렌더링: 미회수 높음·최신 순 위로, 회수는 맨 아래 접힌 details
+    fctx.eval("__StoryWeb.state.memory.foreshadowing = ["
+              "{id:11, importance:'보통', turnNum:55, title:'보통 최신', resolved:0, detail:''},"
+              "{id:12, importance:'높음', turnNum:10, title:'높음 과거', resolved:0, detail:''},"
+              "{id:13, importance:'높음', turnNum:40, title:'높음 최근', resolved:0, detail:''},"
+              "{id:14, importance:'보통', turnNum:5, title:'보통 과거', resolved:0, detail:''},"
+              "{id:15, importance:'높음', turnNum:60, title:'회수된 높음', resolved:1, detail:''},"
+              "{id:16, importance:'보통', turnNum:3, title:'회수된 보통', resolved:1, detail:''}];")
+    fs_html = fjs("__StoryWeb.memForeshadowingHtml()")
+    fs_top, _, fs_rest = fs_html.partition('<details')
+    check("떡밥: unresolved sorted 높음·최근턴 first (13,12,11,14) above the drawer",
+          re.findall(r'data-fs-id="(\d+)"', fs_top) == ["13", "12", "11", "14"],
+          str(re.findall(r'data-fs-id="(\d+)"', fs_top)))
+    check("떡밥: resolved collapsed inside details.resolved-drawer at the bottom (회수된 떡밥 2건, no open)",
+          '<details class="mem-details resolved-drawer" data-resolved-fs="1">' in fs_html
+          and "회수된 떡밥" in fs_rest and "2건" in fs_rest
+          and 'data-resolved-fs="1" open' not in fs_html)
+    check("떡밥: resolved cards in drawer sorted 높음·최근턴 first (15,16), after all unresolved",
+          re.findall(r'data-fs-id="(\d+)"', fs_rest) == ["15", "16"]
+          and fs_html.find('data-fs-id="15"') > fs_html.find('data-fs-id="14"'),
+          str(re.findall(r'data-fs-id="(\d+)"', fs_rest)))
+    check("떡밥: state.memory.foreshadowing order untouched by tab render",
+          fjs("__StoryWeb.state.memory.foreshadowing.map(function(f){return f.id;}).join(',')") == "11,12,13,14,15,16")
+    fctx.eval("__StoryWeb.state.memory.foreshadowing = [{id:21, importance:'보통', turnNum:9, title:'미회수만', resolved:0, detail:''}];")
+    fs_html2 = fjs("__StoryWeb.memForeshadowingHtml()")
+    check("떡밥: no resolved → no drawer, empty note shown",
+          '<details' not in fs_html2 and "회수된 떡밥이 없어요." in fs_html2)
+
+    # (3) 요약·연대기 탭: 각 항목이 details 서랍, 최신 2개만 open
+    fctx.eval("__StoryWeb.state.memory.chronicles = ["
+              "{id:31, turnRange:'1–8턴', fromTurn:1, toTurn:8, content:'첫 연대기 내용'},"
+              "{id:32, turnRange:'9–16턴', fromTurn:9, toTurn:16, content:'둘째 연대기 내용'},"
+              "{id:33, turnRange:'17–24턴', fromTurn:17, toTurn:24, content:'셋째 연대기 내용'},"
+              "{id:34, turnRange:'25–32턴', fromTurn:25, toTurn:32, content:'넷째 연대기 내용'}];"
+              "__StoryWeb.state.memory.summaries = ["
+              "{id:41, turnRange:'33–40턴', fromTurn:33, toTurn:40, content:'요약 A 내용'},"
+              "{id:42, turnRange:'41–48턴', fromTurn:41, toTurn:48, content:'요약 B 내용'},"
+              "{id:43, turnRange:'49–56턴', fromTurn:49, toTurn:56, content:'요약 C 내용'},"
+              "{id:44, turnRange:'57–64턴', fromTurn:57, toTurn:64, content:'요약 D 내용'}];")
+    sm_html = fjs("__StoryWeb.memSummariesHtml()")
+    chr_ids = re.findall(r'<details class="mem-details" data-chronicle-id="(\d+)"( open)?>', sm_html)
+    sum_ids = re.findall(r'<details class="mem-details summary-card" data-summary-id="(\d+)"( open)?>', sm_html)
+    check("연대기: each entry is a details drawer, newest first (34,33,32,31)",
+          [c[0] for c in chr_ids] == ["34", "33", "32", "31"], str(chr_ids))
+    check("연대기: newest 2 open by default, older 2 collapsed",
+          [bool(c[1]) for c in chr_ids] == [True, True, False, False], str(chr_ids))
+    check("요약: each entry is a details drawer, newest first (44,43,42,41)",
+          [s[0] for s in sum_ids] == ["44", "43", "42", "41"], str(sum_ids))
+    check("요약: newest 2 open by default, older 2 collapsed",
+          [bool(s[1]) for s in sum_ids] == [True, True, False, False], str(sum_ids))
+    check("drawer summary shows turn range + content preview (clip 48)",
+          '<summary><span class="badge">연대기</span><b class="mem-name">25–32턴</b><span class="mem-preview">넷째 연대기 내용</span></summary>' in sm_html
+          and '<summary><span class="badge">요약</span><b class="mem-name">57–64턴</b><span class="mem-preview">요약 D 내용</span></summary>' in sm_html)
+    check("drawer body keeps editable fields + save/delete actions",
+          sm_html.count('data-mem-act="save-chronicle"') == 4 and sm_html.count('data-mem-act="del-chronicle"') == 4
+          and sm_html.count('data-mem-act="save-summary"') == 4 and sm_html.count('data-mem-act="del-summary"') == 4
+          and sm_html.count('class="mem-details-body"') == 8
+          and 'data-sum="content"' in sm_html and 'data-chr="content"' in sm_html)
+    check("summary preview is clipped for long content (≤48 chars + …)",
+          js("__StoryWeb.clip(new Array(120).join('가'), 48).length") == 48)
+
+    # (4) 정적 검사 + CSS
+    m_fs_fn = _block(app_src, "function memForeshadowingHtml()", "function memSummariesHtml()")
+    check("memForeshadowingHtml uses sortForeshadowingForSheet for unresolved & resolved (not sortUnresolved)",
+          "sortForeshadowingForSheet(all.filter(function (f) { return !f.resolved; }))" in m_fs_fn
+          and "sortForeshadowingForSheet(all.filter(function (f) { return !!f.resolved; }))" in m_fs_fn
+          and "sortUnresolved" not in m_fs_fn)
+    m_sm_fn = _block(app_src, "function memSummariesHtml()", "function memNoteHtml()")
+    check("memSummariesHtml builds details drawers with OPEN_NEWEST = 2 and mem-preview",
+          "var OPEN_NEWEST = 2;" in m_sm_fn and "'<details class=\"mem-details\" data-chronicle-id=" in m_sm_fn
+          and "'<details class=\"mem-details summary-card\" data-summary-id=" in m_sm_fn
+          and "class=\"mem-preview\"" in m_sm_fn and "compareTurnRangeNewestFirst" in m_sm_fn)
+    check("add-summary scrolls to top (newest-first list)",
+          "scrollTop = 0;" in _block(app_src, "if (act === 'add-summary') {", "if (act === 'save-chronicle') {"))
+    check("prompt-side sortUnresolved untouched (buildSystemPrompt still uses it)",
+          "sortUnresolved(memory.foreshadowing)" in _block(app_src, "function buildSystemPrompt", "function buildStatusReport"))
+    check("css styles details.mem-details drawers, preview, and resolved drawer",
+          "details.mem-details {" in css and "details.mem-details > summary {" in css
+          and ".mem-preview {" in css and "details.mem-details .mem-details-body {" in css
+          and "details.mem-details.resolved-drawer > summary" in css)
 
     # ------------------------------------------------------------------
     print("\n============================================")
