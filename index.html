@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <title>스토리 스튜디오</title>
-  <link rel="stylesheet" href="style.css?v=14">
+  <link rel="stylesheet" href="style.css?v=15">
 </head>
 <body>
 <div id="app">
@@ -95,6 +95,27 @@
     <footer class="regen-foot">
       <button id="btnRegenAction" class="mini-btn regen-star" type="button" title="행동·심리를 *별표*로 감싸기" aria-label="*별표*로 감싸기">*</button>
       <button id="btnRegenSubmit" class="btn primary regen-submit" type="button">재생성</button>
+    </footer>
+  </section>
+</div>
+
+<!-- 🌿 분기 모달: 선택한 답변 시점까지의 대화와 기억을 새 이야기 슬롯으로 복사 -->
+<div id="branchModal" hidden>
+  <section id="branchSheet" role="dialog" aria-modal="true" aria-label="분기">
+    <header class="branch-head">
+      <h2>🌿 분기</h2>
+      <span class="sheet-spacer"></span>
+      <button id="btnBranchClose" class="icon-btn sheet-close" type="button" aria-label="닫기">✕</button>
+    </header>
+    <div class="branch-body">
+      <label class="branch-field"><span>새 이야기 제목</span>
+        <input id="branchTitleInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <p class="branch-note">이 시점까지의 대화와 기억을 새 이야기 슬롯으로 복사합니다. 원래 이야기는 그대로 유지됩니다.</p>
+      <p id="branchOlderNote" class="branch-note branch-older" hidden>사건·인물 기록은 이 턴 기준으로 걸러지며, 세계 상태 요약은 다음 자동 정리 때 새 분기 흐름에 맞춰집니다.</p>
+    </div>
+    <footer class="branch-foot">
+      <button id="btnBranchSubmit" class="btn primary branch-submit" type="button">🌿 분기 만들기</button>
     </footer>
   </section>
 </div>
@@ -226,7 +247,7 @@
     <div class="reload-section">
       <button id="btnForceReload" class="btn" type="button">🔄 최신 버전 새로고침</button>
       <p class="hint reload-hint">업데이트가 있을 때 눌러 주세요. 홈 화면 아이콘을 지우지 않아도 서버의 최신 버전을 다시 불러오고, 대화·기억·API 키는 그대로 남아 있어요.</p>
-      <p id="appVersion" class="hint version-caption">버전 v1.3.5</p>
+      <p id="appVersion" class="hint version-caption">버전 v1.3.6</p>
     </div>
 
     <p class="hint app-info">스토리 스튜디오 v1.3 · 정적 GitHub Pages · 외부 CDN 없음<br>API 키·대화·기억은 이 브라우저의 IndexedDB에만 저장됩니다.</p>
@@ -317,6 +338,6 @@
 
 <div id="toastWrap" aria-live="polite"></div>
 
-<script src="app.js?v=16"></script>
+<script src="app.js?v=17"></script>
 </body>
 </html>

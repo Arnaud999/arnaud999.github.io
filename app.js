@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.5';
+var APP_VERSION = '1.3.6';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -739,6 +739,7 @@ var state = {
   editingId: null,
   openActionsId: null,
   regenTargetId: null,
+  branchTargetId: null,
   suggestions: [],
   suggestLoading: false,
   memTab: 'world',
@@ -752,6 +753,7 @@ var DOM_IDS = [
   'suggestBar', 'btnExpandInput', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
   'expandModal', 'expandComposerSheet', 'expandInput', 'btnExpandAction', 'btnExpandClose', 'btnExpandSend',
   'regenModal', 'regenSheet', 'regenUserInput', 'regenDirectionInput', 'btnRegenClose', 'btnRegenSubmit', 'btnRegenAction',
+  'branchModal', 'branchSheet', 'branchTitleInput', 'branchOlderNote', 'btnBranchClose', 'btnBranchSubmit',
   'welcome', 'btnLoadPreset', 'btnNewStory',
   'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
   'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
@@ -990,6 +992,18 @@ function lastRegenerableId() {
   return null;
 }
 
+/* 🌿 분기 가능한 답변: 일반 답변(assistant · chat)만. status(안내·상태)와 intro(오프닝)는 제외한다. */
+function isBranchableMessage(m) {
+  return !!m && m.role === 'assistant' && m.kind !== 'status' && m.kind !== 'intro';
+}
+
+/* 분기 모달 제목 기본값: `${현재 이야기 제목} · 분기 (T.${해당 턴})` */
+function branchDefaultTitle(msg) {
+  var sc = state.scenario || {};
+  var turn = (msg && msg.turnNum) || 0;
+  return (sc.title || '새 이야기') + ' · 분기 (T.' + turn + ')';
+}
+
 /* 최신 답변(다시 생성 가능한 답변) 바로 앞의 내 메시지 id — 없으면 null */
 function precedingUserMsgId(regenMsgId) {
   if (regenMsgId == null) return null;
@@ -1179,7 +1193,10 @@ function buildActionsHtml(m, lastRegenId) {
     }
   }
   if (m.id !== lastRegenId && m.role === 'assistant' && m.kind !== 'status') {
-    // 이미 지난 답변은 다시 생성 불가지만 편집·삭제는 가능
+    // 이미 지난 답변은 다시 생성 불가지만 분기·편집·삭제는 가능
+  }
+  if (isBranchableMessage(m)) {
+    parts.push('<button type="button" class="act-branch" data-act="branch" data-id="' + m.id + '" title="이 시점에서 분기">🌿 분기</button>');
   }
   parts.push('<button type="button" data-act="edit" data-id="' + m.id + '">✏️ 편집</button>');
   parts.push('<button type="button" class="act-danger" data-act="delete" data-id="' + m.id + '">🗑️ 삭제</button>');
@@ -2217,6 +2234,171 @@ async function onRegenSubmit() {
   return true;
 }
 
+/* ---------------- 🌿 분기 모달 (v1.3.6) ----------------
+   선택한 답변 시점까지의 대화와 기억을 새 이야기 슬롯으로 복제한다.
+   원본 이야기의 데이터는 읽기만 하고 절대 수정·삭제하지 않는다. */
+
+function openBranchModal(id) {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 분기해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 분기해 주세요.');
+    return false;
+  }
+  var m = findMessage(id);
+  if (!isBranchableMessage(m)) {
+    showToast('답변 메시지에서만 분기할 수 있어요.');
+    return false;
+  }
+  if (!dom.branchModal || !dom.branchTitleInput) return false;
+  var branchTurn = m.turnNum || 0;
+  state.branchTargetId = id;
+  dom.branchTitleInput.value = branchDefaultTitle(m);
+  if (dom.branchOlderNote) dom.branchOlderNote.hidden = !(branchTurn < maxTurn());
+  dom.branchModal.hidden = false;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.add('branch-open');
+  }
+  requestAnimationFrame(function () {
+    if (dom.branchTitleInput && typeof dom.branchTitleInput.focus === 'function') {
+      try { dom.branchTitleInput.focus(); } catch (e) {}
+      try { dom.branchTitleInput.setSelectionRange(dom.branchTitleInput.value.length, dom.branchTitleInput.value.length); } catch (e2) {}
+    }
+  });
+  return true;
+}
+
+function closeBranchModal() {
+  if (dom.branchModal) dom.branchModal.hidden = true;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.remove('branch-open');
+  }
+  state.branchTargetId = null;
+  try { if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur(); } catch (e) {}
+}
+
+async function onBranchSubmit() {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 분기해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 분기해 주세요.');
+    return false;
+  }
+  var targetId = state.branchTargetId;
+  if (targetId == null) return false;
+  var title = dom.branchTitleInput ? String(dom.branchTitleInput.value || '').trim() : '';
+  return await branchFromMessage(targetId, title);
+}
+
+async function branchFromMessage(msgId, title) {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 분기해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 분기해 주세요.');
+    return false;
+  }
+  var srcId = state.activeScenarioId;
+  if (srcId == null || !state.scenario) {
+    showToast('분기할 이야기가 없어요.', 'error');
+    return false;
+  }
+  var target = findMessage(msgId);
+  if (!isBranchableMessage(target)) {
+    showToast('답변 메시지에서만 분기할 수 있어요.');
+    return false;
+  }
+  var src = (await dbGet('scenarios', srcId)) || state.scenario;
+  var branchTurn = target.turnNum || 0;
+  var finalTitle = String(title == null ? '' : title).trim().slice(0, 120) || branchDefaultTitle(target);
+
+  /* 원본 메시지를 id 순서대로 읽어 분기 기준 메시지까지 잘라 둔다 (원본은 수정하지 않음) */
+  var allMsgs = await getAllMessages(srcId);
+  var foundIdx = -1;
+  for (var i = 0; i < allMsgs.length; i++) {
+    if (allMsgs[i].id === msgId) { foundIdx = i; break; }
+  }
+  if (foundIdx < 0) {
+    showToast('분기 기준 메시지를 찾을 수 없어요.', 'error');
+    return false;
+  }
+  var cutMsgs = allMsgs.slice(0, foundIdx + 1);
+
+  var ts = nowIso();
+  var scenario = Object.assign({}, src);
+  delete scenario.id;
+  scenario.title = finalTitle;
+  scenario.branchedFrom = { scenarioId: srcId, title: src.title || '', turn: branchTurn };
+  scenario.persona = Object.assign({}, src.persona || { name: '플레이어', text: '' });
+  scenario.world = Object.assign({}, EMPTY_WORLD, src.world || {});
+  scenario.turnCount = branchTurn;
+  scenario.createdAt = ts;
+  scenario.updatedAt = ts;
+
+  var newId;
+  try {
+    newId = await dbAdd('scenarios', scenario);
+    scenario.id = newId;
+  } catch (e) {
+    showToast('분기 이야기를 만들지 못했어요: ' + (e.message || e), 'error', 3800);
+    return false;
+  }
+
+  try {
+    /* 메시지: msgId까지 (variants·activeVariant·turnNum 등 유지, 새 id 부여) */
+    for (var mi = 0; mi < cutMsgs.length; mi++) {
+      var rec = Object.assign({}, cutMsgs[mi]);
+      delete rec.id;
+      rec.scenarioId = newId;
+      if (Array.isArray(rec.variants)) {
+        rec.variants = rec.variants.map(function (v) { return Object.assign({}, v); });
+      }
+      await dbAdd('messages', rec);
+    }
+    /* 기억: 인물(firstTurn)·사건(turnNum)은 이 턴 기준으로 거르고, 나머지는 그대로 복제 */
+    var srcMemory = await Promise.all([
+      dbByIndex('entities', 'scenarioId', srcId),
+      dbByIndex('events', 'scenarioId', srcId),
+      dbByIndex('foreshadowing', 'scenarioId', srcId),
+      dbByIndex('summaries', 'scenarioId', srcId),
+      dbByIndex('chronicles', 'scenarioId', srcId)
+    ]);
+    var entities = srcMemory[0].filter(function (e) { return !e.firstTurn || e.firstTurn <= branchTurn; });
+    var events = srcMemory[1].filter(function (ev) { return !ev.turnNum || ev.turnNum <= branchTurn; });
+    var groups = [
+      ['entities', entities],
+      ['events', events],
+      ['foreshadowing', srcMemory[2]],
+      ['summaries', srcMemory[3]],
+      ['chronicles', srcMemory[4]]
+    ];
+    for (var g = 0; g < groups.length; g++) {
+      var store = groups[g][0];
+      var list = groups[g][1] || [];
+      for (var k = 0; k < list.length; k++) {
+        var mrec = Object.assign({}, list[k]);
+        delete mrec.id;
+        mrec.scenarioId = newId;
+        await dbAdd(store, mrec);
+      }
+    }
+  } catch (e2) {
+    showToast('분기 데이터를 복사하지 못했어요: ' + (e2.message || e2), 'error', 3800);
+    return false;
+  }
+
+  await loadScenarioList();
+  await activateScenario(newId);
+  closeBranchModal();
+  showToast('새 분기 이야기가 만들어졌어요', 'ok', 2600);
+  return newId;
+}
+
 async function switchVariant(id, delta) {
   var m = findMessage(id);
   if (!m || !Array.isArray(m.variants) || m.variants.length < 2) return;
@@ -2295,6 +2477,8 @@ function onMessagesClick(e) {
     deleteMessageFlow(id);
   } else if (act === 'regen') {
     openRegenModal(id);
+  } else if (act === 'branch') {
+    openBranchModal(id);
   } else if (act === 'ver-prev') {
     switchVariant(id, -1);
   } else if (act === 'ver-next') {
@@ -3475,11 +3659,17 @@ function storyItemHtml(s) {
   var meta = [turns + '턴'];
   var dt = formatStoryDate(s.updatedAt || s.createdAt);
   if (dt) meta.push('최근 ' + dt);
+  var branchLine = '';
+  if (s.branchedFrom && typeof s.branchedFrom === 'object') {
+    var bf = s.branchedFrom;
+    branchLine = '<span class="story-branch">🌿 ' + esc(bf.title || '') + ' (T.' + esc(bf.turn != null ? bf.turn : 0) + ')에서 분기</span>';
+  }
   return '<div class="story-item' + (cur ? ' current' : '') + '" data-story-row="' + s.id + '">' +
     '<button class="story-main" type="button" data-story-switch="' + s.id + '">' +
       '<span class="story-title">' + esc(s.title || '제목 없는 이야기') +
         (cur ? ' <span class="badge story-now">보는 중</span>' : '') + '</span>' +
       (s.subtitle ? '<span class="story-sub">' + esc(s.subtitle) + '</span>' : '') +
+      branchLine +
       '<span class="story-meta">' + esc(meta.join(' · ')) + '</span>' +
     '</button>' +
     '<button class="story-del" type="button" data-story-del="' + s.id + '" aria-label="이야기 삭제" title="이야기 삭제">🗑</button>' +
@@ -4008,6 +4198,11 @@ function bindGlobalEvents() {
   dom.regenModal.addEventListener('click', function (ev) {
     if (ev.target === dom.regenModal) closeRegenModal();
   });
+  dom.btnBranchClose.addEventListener('click', closeBranchModal);
+  dom.btnBranchSubmit.addEventListener('click', function () { onBranchSubmit(); });
+  dom.branchModal.addEventListener('click', function (ev) {
+    if (ev.target === dom.branchModal) closeBranchModal();
+  });
   dom.expandModal.addEventListener('click', function (ev) {
     if (ev.target === dom.expandModal) closeExpandEditor(true);
   });
@@ -4128,6 +4323,10 @@ function bindGlobalEvents() {
     if (ev.key !== 'Escape') return;
     if (state.modal) {
       state.modal.finish(state.modal.isPrompt ? null : false);
+      return;
+    }
+    if (dom.branchModal && !dom.branchModal.hidden) {
+      closeBranchModal();
       return;
     }
     if (dom.regenModal && !dom.regenModal.hidden) {
@@ -4304,6 +4503,12 @@ if (typeof globalThis !== 'undefined') {
     openRegenModal: openRegenModal,
     closeRegenModal: closeRegenModal,
     onRegenSubmit: onRegenSubmit,
+    isBranchableMessage: isBranchableMessage,
+    branchDefaultTitle: branchDefaultTitle,
+    openBranchModal: openBranchModal,
+    closeBranchModal: closeBranchModal,
+    onBranchSubmit: onBranchSubmit,
+    branchFromMessage: branchFromMessage,
     regenerateMessage: regenerateMessage,
     onMessagesClick: onMessagesClick,
     buildContext: buildContext

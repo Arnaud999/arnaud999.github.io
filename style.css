@@ -872,6 +872,131 @@ html.expand-open, html.expand-open body { overflow: hidden; }
 /* 재생성 모달이 열려 있는 동안 뒤의 문서 스크롤을 잠근다 */
 html.regen-open, html.regen-open body { overflow: hidden; }
 
+/* ---------------- 🌿 분기 모달 (v1.3.6) ----------------
+   선택한 답변 시점까지의 대화와 기억을 새 이야기 슬롯으로 복사한다. */
+#branchModal {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  background: rgba(0, 0, 0, 0.55);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#branchModal[hidden] { display: none; }
+
+#branchSheet {
+  width: 100%;
+  max-width: 460px;
+  max-height: calc(100dvh - 36px);
+  margin: auto;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+  overflow: hidden;
+}
+
+.branch-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 10px 10px 16px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.branch-head h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--text-strong);
+  letter-spacing: -0.01em;
+}
+
+.branch-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.branch-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+#branchTitleInput {
+  width: 100%;
+  box-sizing: border-box;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 10px 12px;
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 16px;
+  line-height: 1.5;
+  outline: none;
+  -webkit-appearance: none;
+  appearance: none;
+}
+#branchTitleInput:focus { border-color: var(--accent); }
+
+.branch-note {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.branch-note.branch-older {
+  font-size: 12px;
+  color: var(--dim);
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+.branch-note[hidden] { display: none; }
+
+.branch-foot {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  margin-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.branch-submit { min-width: 140px; }
+
+/* 분기 모달이 열려 있는 동안 뒤의 문서 스크롤을 잠근다 */
+html.branch-open, html.branch-open body { overflow: hidden; }
+
+/* 좁은 모바일 화면에서 메시지 액션 바(분기·편집·삭제 등)가 어수선하지 않게 간결히 */
+@media (max-width: 420px) {
+  .msg-actions { gap: 4px; }
+  .msg-actions button { padding: 4px 7px; font-size: 11px; }
+  .msg-actions .ver-switch button { padding: 4px 6px; }
+  .msg-actions .act-branch { padding: 4px 7px; }
+}
+
 /* ---------------- 시트 (설정 · 기억) ---------------- */
 .sheet {
   position: fixed;
@@ -1396,6 +1521,12 @@ details.mem-details.resolved-drawer > summary .count {
   font-size: 12px;
   color: var(--muted);
   line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.story-branch {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--accent);
   overflow-wrap: anywhere;
 }
 .story-meta {

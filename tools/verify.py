@@ -628,11 +628,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=14", bool(re.search(r'href="style\.css\?v=14"', html)))
+    check("cache buster style.css?v=15", bool(re.search(r'href="style\.css\?v=15"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=16", bool(re.search(r'src="app\.js\?v=16"', html)))
+    check("cache buster app.js?v=17", bool(re.search(r'src="app\.js\?v=17"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -920,9 +920,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.3.5 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.3.5" in html)
-    check("app.js APP_VERSION bumped to 1.3.5", "var APP_VERSION = '1.3.5';" in app_src)
+    check("html has version caption 버전 v1.3.6 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.6" in html)
+    check("app.js APP_VERSION bumped to 1.3.6", "var APP_VERSION = '1.3.6';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1980,6 +1980,366 @@ def main():
           "ver-switch" in act_after and 'data-act="regen"' in act_after
           and 'data-act="edit"' in act_after and 'data-act="delete"' in act_after
           and "edit-prev-user" not in act_after and "3 / 3" in act_after, act_after)
+
+    # ------------------------------------------------------------------
+    section("20. v1.3.6 — 🌿 분기점 나누기 (Branch/Fork)")
+
+    readme = open(os.path.join(WEB, "README.md"), encoding="utf-8").read()
+    check("v1.3.6: README has branch feature bullet + version line (style.css?v=15 · app.js?v=17)",
+          "v1.3.6" in readme and "style.css?v=15" in readme and "app.js?v=17" in readme
+          and "분기점 나누기" in readme)
+
+    # (1) HTML: #branchModal 구조 · 제목 입력 · 안내 문구 · 버튼
+    check("v1.3.6: html has #branchModal > #branchSheet dialog (aria-modal, aria-label 분기)",
+          'id="branchModal"' in html and 'id="branchSheet"' in html
+          and 'role="dialog" aria-modal="true" aria-label="분기"' in html)
+    check("v1.3.6: branch modal header is 🌿 분기 + ✕ #btnBranchClose",
+          "<h2>🌿 분기</h2>" in html and 'id="btnBranchClose"' in html
+          and html.find("<h2>🌿 분기</h2>") < html.find('id="btnBranchClose"'))
+    check("v1.3.6: branch modal has #branchTitleInput text input (autocomplete off)",
+          '<input id="branchTitleInput" type="text" autocomplete="off"' in html)
+    check("v1.3.6: branch modal guidance text present",
+          "이 시점까지의 대화와 기억을 새 이야기 슬롯으로 복사합니다. 원래 이야기는 그대로 유지됩니다." in html)
+    check("v1.3.6: branch modal older-turn note (#branchOlderNote hidden) present",
+          'id="branchOlderNote"' in html
+          and "hidden>사건·인물 기록은 이 턴 기준으로 걸러지며, 세계 상태 요약은 다음 자동 정리 때 새 분기 흐름에 맞춰집니다." in html)
+    check("v1.3.6: branch modal footer has primary 🌿 분기 만들기 (#btnBranchSubmit)",
+          'id="btnBranchSubmit"' in html and "🌿 분기 만들기</button>" in html
+          and 'class="btn primary branch-submit"' in html)
+    check("v1.3.6: branch modal markup sits after regenModal and before welcome",
+          html.find('id="regenModal"') < html.find('id="branchModal"') < html.find('id="welcome"'))
+    branch_ids = re.findall(r"'([A-Za-z0-9_]+)'", re.findall(r"var DOM_IDS = \[(.*?)\];", app_src, re.S)[0])
+    check("v1.3.6: DOM_IDS includes branch modal ids",
+          all(i in branch_ids for i in ["branchModal", "branchSheet", "branchTitleInput", "branchOlderNote",
+                                        "btnBranchClose", "btnBranchSubmit"])
+          and all(('id="' + i + '"') in html for i in ["branchModal", "branchSheet", "branchTitleInput", "branchOlderNote",
+                                                       "btnBranchClose", "btnBranchSubmit"]))
+
+    # (2) CSS: 고정 오버레이 · 16px 입력 · 안내 · 푸터 · 스크롤 잠금 · 목록 출처 표시 · 모바일 컴팩트
+    m_branch_css = re.search(r"#branchModal\s*\{([^}]*)\}", css, re.S)
+    branch_css = m_branch_css.group(1) if m_branch_css else ""
+    check("v1.3.6: #branchModal is fixed inset 0 z-index 85 overlay with hidden rule",
+          "position: fixed;" in branch_css and "inset: 0;" in branch_css and "z-index: 85;" in branch_css
+          and "#branchModal[hidden] { display: none; }" in css, branch_css[:200])
+    m_branch_input_css = re.search(r"#branchTitleInput\s*\{([^}]*)\}", css, re.S)
+    bti_css = m_branch_input_css.group(1) if m_branch_input_css else ""
+    check("v1.3.6: #branchTitleInput font-size 16px (no iOS focus zoom)",
+          "font-size: 16px;" in bti_css, bti_css[:200])
+    check("v1.3.6: css styles .branch-head, .branch-note, .branch-foot, .branch-submit, .story-branch",
+          all(s in css for s in [".branch-head {", ".branch-note {", ".branch-foot {", ".branch-submit {", ".story-branch {"]))
+    check("v1.3.6: css locks document scroll while branch modal is open (html.branch-open)",
+          "html.branch-open, html.branch-open body { overflow: hidden; }" in css)
+    check("v1.3.6: css compacts .msg-actions on narrow mobile screens",
+          "@media (max-width: 420px)" in css and ".msg-actions .act-branch" in css)
+
+    # (3) 정적 검사: 액션 바 · 클릭 · 모달 · 이벤트 · 내보내기
+    m_actfn = _block(app_src, "function buildActionsHtml(m, lastRegenId)", "function buildMessageHtml(m, lastRegenId)")
+    check("v1.3.6: buildActionsHtml adds 🌿 분기 button (data-act=branch) for branchable assistant replies",
+          "isBranchableMessage(m)" in m_actfn
+          and 'data-act="branch" data-id="' + "' + m.id + '" in m_actfn
+          and "🌿 분기" in m_actfn, m_actfn[:400])
+    check("v1.3.6: isBranchableMessage = assistant chat only (excludes status/intro)",
+          "m.role === 'assistant' && m.kind !== 'status' && m.kind !== 'intro'" in app_src)
+    check("v1.3.6: branchDefaultTitle uses `${title} · 분기 (T.${turn})`",
+          "function branchDefaultTitle(msg)" in app_src and "' · 분기 (T.' + turn + ')'" in app_src)
+    check("v1.3.6: onMessagesClick branch → openBranchModal(id)",
+          "act === 'branch'" in app_src and "openBranchModal(id);" in app_src)
+    m_bopen = _block(app_src, "function openBranchModal(id)", "function closeBranchModal()")
+    check("v1.3.6: openBranchModal guards busy/streaming · summarizing · branchable message",
+          all(t in m_bopen for t in ["state.busy || state.streaming", "state.summarizing", "isBranchableMessage(m)"]), m_bopen[:300])
+    check("v1.3.6: openBranchModal prefills #branchTitleInput, toggles #branchOlderNote, shows modal with html.branch-open",
+          "dom.branchTitleInput.value = branchDefaultTitle(m);" in m_bopen
+          and "dom.branchOlderNote.hidden = !(branchTurn < maxTurn());" in m_bopen
+          and "dom.branchModal.hidden = false;" in m_bopen
+          and "classList.add('branch-open')" in m_bopen)
+    m_bclose = _block(app_src, "function closeBranchModal()", "async function onBranchSubmit()")
+    check("v1.3.6: closeBranchModal hides modal, removes html.branch-open, clears branchTargetId",
+          "dom.branchModal.hidden = true;" in m_bclose and "classList.remove('branch-open')" in m_bclose
+          and "state.branchTargetId = null;" in m_bclose, m_bclose)
+    m_bsub = _block(app_src, "async function onBranchSubmit()", "async function branchFromMessage(msgId, title)")
+    check("v1.3.6: onBranchSubmit reads #branchTitleInput and delegates to branchFromMessage",
+          "dom.branchTitleInput" in m_bsub and "branchFromMessage(targetId, title)" in m_bsub)
+    m_bfn = _block(app_src, "async function branchFromMessage(msgId, title)", "async function switchVariant")
+    check("v1.3.6: branchFromMessage copies scenario settings + branchedFrom { scenarioId, title, turn }",
+          "branchedFrom = { scenarioId: srcId, title: src.title || '', turn: branchTurn }" in m_bfn
+          and "scenario.persona = Object.assign" in m_bfn
+          and "scenario.world = Object.assign({}, EMPTY_WORLD" in m_bfn
+          and "delete scenario.id;" in m_bfn)
+    check("v1.3.6: branchFromMessage slices messages up to msgId from getAllMessages (source untouched, new scenarioId, new id)",
+          "getAllMessages(srcId)" in m_bfn and "allMsgs.slice(0, foundIdx + 1)" in m_bfn
+          and "delete rec.id;" in m_bfn and "rec.scenarioId = newId;" in m_bfn
+          and "rec.variants = rec.variants.map" in m_bfn)
+    check("v1.3.6: branchFromMessage filters entities by firstTurn and events by turnNum, copies foreshadowing/summaries/chronicles",
+          "!e.firstTurn || e.firstTurn <= branchTurn" in m_bfn
+          and "!ev.turnNum || ev.turnNum <= branchTurn" in m_bfn
+          and "['foreshadowing', srcMemory[2]]" in m_bfn
+          and "['summaries', srcMemory[3]]" in m_bfn
+          and "['chronicles', srcMemory[4]]" in m_bfn)
+    check("v1.3.6: branchFromMessage never writes or deletes in the source scenario (no dbPut/dbDelete/wipeScenarioData)",
+          "dbPut(" not in m_bfn and "dbDelete(" not in m_bfn and "wipeScenarioData" not in m_bfn)
+    check("v1.3.6: branchFromMessage activates the new branch, closes the modal, toasts 새 분기 이야기가 만들어졌어요",
+          "await loadScenarioList();" in m_bfn and "await activateScenario(newId);" in m_bfn
+          and "closeBranchModal();" in m_bfn and "showToast('새 분기 이야기가 만들어졌어요'" in m_bfn)
+    m_item = _block(app_src, "function storyItemHtml(s)", "function renderStoriesSheet()")
+    check("v1.3.6: storyItemHtml shows 🌿 ${branchedFrom.title} (T.${turn})에서 분기 for branched scenarios",
+          "s.branchedFrom" in m_item and "🌿 ' + esc(bf.title || '') + ' (T.'" in m_item
+          and "에서 분기</span>" in m_item and 'class="story-branch"' in m_item)
+    check("v1.3.6: bindGlobalEvents wires #btnBranchClose, #btnBranchSubmit, backdrop, Escape",
+          "dom.btnBranchClose.addEventListener('click', closeBranchModal);" in app_src
+          and "dom.btnBranchSubmit.addEventListener('click', function () { onBranchSubmit(); });" in app_src
+          and "if (ev.target === dom.branchModal) closeBranchModal();" in app_src
+          and "if (dom.branchModal && !dom.branchModal.hidden) {\n      closeBranchModal();\n      return;\n    }" in app_src)
+    check("v1.3.6: __StoryWeb exports branch functions",
+          all(t in app_src for t in ["isBranchableMessage: isBranchableMessage,", "branchDefaultTitle: branchDefaultTitle,",
+                                      "openBranchModal: openBranchModal,", "closeBranchModal: closeBranchModal,",
+                                      "onBranchSubmit: onBranchSubmit,", "branchFromMessage: branchFromMessage,"]))
+
+    # (4) 기능 테스트: 가짜 IndexedDB에서 3턴 원본을 만들고 T.1 답변에서 분기
+    bctx = make_story_ctx(app_src)
+
+    def bjs(expr):
+        return bctx.eval(expr)
+
+    def bj(expr):
+        return json.loads(bctx.eval("JSON.stringify(" + expr + ")"))
+
+    js_async(bctx, "__StoryWeb.openDB()")
+    src_sid = js_async(bctx, "__StoryWeb.createScenario({title:'원본 이야기', subtitle:'원본 부제', systemPrompt:'세계관 원문', personaName:'헤일리', personaText:'페르소나 원문', coreRules:'대원칙 원문', generationHints:'지침 원문'})")
+    js_async(bctx, "(function(){ var sc = __StoryWeb.state.scenario; sc.world.date_str='1991년 9월 1일'; sc.world.location='호그와트 급행열차'; sc.world.inventory='지팡이'; sc.world.changed_past='없음'; sc.lastSummarizedTurn=1; return __StoryWeb.dbPut('scenarios', sc); })()")
+    bctx.eval(r"""
+    globalThis.__addMsg = function (sid, turn, role, content, kind) {
+      var ts = '2026-12-23T01:00:00';
+      return __StoryWeb.dbAdd('messages', {
+        scenarioId: sid, turnNum: turn, role: role, content: content, model: 'm', kind: kind || 'chat',
+        createdAt: ts, variants: [{ content: content, model: 'm', createdAt: ts }], activeVariant: 0
+      });
+    };
+    """)
+    u1 = js_async(bctx, "__addMsg(%d, 1, 'user', '첫 번째 내 말')" % src_sid)
+    a1 = js_async(bctx, "(function(){ var ts='2026-12-23T01:00:00'; return __StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:1, role:'assistant', kind:'chat', content:'첫 번째 답변', model:'m', createdAt:ts, variants:[{content:'(초안)', model:'m', createdAt:ts},{content:'첫 번째 답변', model:'m', createdAt:ts}], activeVariant:1}); })()" % src_sid)
+    u2 = js_async(bctx, "__addMsg(%d, 2, 'user', '두 번째 내 말')" % src_sid)
+    a2 = js_async(bctx, "__addMsg(%d, 2, 'assistant', '두 번째 답변')" % src_sid)
+    u3 = js_async(bctx, "__addMsg(%d, 3, 'user', '세 번째 내 말')" % src_sid)
+    a3 = js_async(bctx, "__addMsg(%d, 3, 'assistant', '세 번째 답변')" % src_sid)
+    st = js_async(bctx, "__addMsg(%d, 3, 'assistant', '상태 보고', 'status')" % src_sid)
+    js_async(bctx, """
+    Promise.all([
+      __StoryWeb.dbAdd('entities', {scenarioId: %d, name: '인물1', category: 'current', traits: '용감', attitude: '우호', facts: ['사실1'], firstTurn: 1, pinned: true}),
+      __StoryWeb.dbAdd('entities', {scenarioId: %d, name: '인물2', category: 'current', traits: '수수께끼', attitude: '경계', facts: ['사실2'], firstTurn: 3}),
+      __StoryWeb.dbAdd('entities', {scenarioId: %d, name: '인물3', category: 'lore', traits: '세계관', attitude: '', facts: []}),
+      __StoryWeb.dbAdd('events', {scenarioId: %d, turnNum: 1, title: '사건1', detail: '첫 사건', location: '기차', importance: '높음'}),
+      __StoryWeb.dbAdd('events', {scenarioId: %d, turnNum: 2, title: '사건2', detail: '둘째 사건', location: '기차', importance: '보통'}),
+      __StoryWeb.dbAdd('events', {scenarioId: %d, turnNum: 3, title: '사건3', detail: '셋째 사건', location: '성', importance: '보통'}),
+      __StoryWeb.dbAdd('events', {scenarioId: %d, title: '사건0', detail: '턴 없는 사건', location: '', importance: '보통'}),
+      __StoryWeb.dbAdd('foreshadowing', {scenarioId: %d, title: '떡밥1', detail: '의문', importance: '높음', turnNum: 1}),
+      __StoryWeb.dbAdd('foreshadowing', {scenarioId: %d, title: '떡밥2', detail: '후반 떡밥', importance: '보통', turnNum: 3}),
+      __StoryWeb.dbAdd('summaries', {scenarioId: %d, fromTurn: 1, toTurn: 2, content: '요약1'}),
+      __StoryWeb.dbAdd('summaries', {scenarioId: %d, fromTurn: 3, toTurn: 3, content: '요약2'}),
+      __StoryWeb.dbAdd('chronicles', {scenarioId: %d, fromTurn: 1, toTurn: 3, content: '연대기1'})
+    ])
+    """ % ((src_sid,) * 12))
+    js_async(bctx, "__StoryWeb.activateScenario(%d)" % src_sid)
+
+    bctx.eval(r"""
+    globalThis.__mkBranchEl = function (val) {
+      return { value: val || '', hidden: true, focused: false, selStart: 0, selEnd: 0,
+        focus: function () { this.focused = true; },
+        setSelectionRange: function (a, b) { this.selStart = a; this.selEnd = b; },
+        classList: { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } }
+      };
+    };
+    __StoryWeb.dom.branchModal = __mkBranchEl(); __StoryWeb.dom.branchModal.hidden = true;
+    __StoryWeb.dom.branchTitleInput = __mkBranchEl('');
+    __StoryWeb.dom.branchOlderNote = __mkBranchEl(); __StoryWeb.dom.branchOlderNote.hidden = true;
+    __StoryWeb.dom.messages = __StoryWeb.dom.messages || { innerHTML: '', querySelector: function () { return null; } };
+    if (!document.documentElement.classList) {
+      document.documentElement.classList = { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } };
+    }
+    globalThis.requestAnimationFrame = function (fn) { fn(); return 0; };
+    globalThis.__toasts = [];
+    __StoryWeb.dom.toastWrap = { appendChild: function (el) { __toasts.push(String(el.textContent || '')); } };
+    document.createElement = function () { return { style: {}, className: '', textContent: '', parentNode: null }; };
+    globalThis.__branchEvt = function (act, id) {
+      return { target: { closest: function (sel) {
+        if (sel !== '[data-act]') return null;
+        return { getAttribute: function (k) { return k === 'data-act' ? act : (k === 'data-id' ? String(id) : null); } };
+      } } };
+    };
+    globalThis.__memOf = function (sid) {
+      return Promise.all([
+        __StoryWeb.dbByIndex('entities', 'scenarioId', sid),
+        __StoryWeb.dbByIndex('events', 'scenarioId', sid),
+        __StoryWeb.dbByIndex('foreshadowing', 'scenarioId', sid),
+        __StoryWeb.dbByIndex('summaries', 'scenarioId', sid),
+        __StoryWeb.dbByIndex('chronicles', 'scenarioId', sid),
+        __StoryWeb.getAllMessages(sid)
+      ]).then(function (r) {
+        return {
+          entityNames: r[0].map(function (e) { return e.name; }),
+          entityPinned: r[0].filter(function (e) { return e.pinned; }).map(function (e) { return e.name; }),
+          entityFacts: r[0].filter(function (e) { return e.name === '인물1'; })[0].facts,
+          eventTitles: r[1].map(function (e) { return e.title; }),
+          fsTitles: r[2].map(function (e) { return e.title; }),
+          sumContents: r[3].map(function (e) { return e.content; }),
+          chronContents: r[4].map(function (e) { return e.content; }),
+          msgCount: r[5].length,
+          allIds: r.map(function (a) { return a.map(function (x) { return x.id; }); })
+        };
+      });
+    };
+    """)
+
+    # 액션 바: 과거 답변(T.1)·최신 답변(T.3) 모두 🌿 분기, 내 말·상태 메시지는 없음
+    act_past = bjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages.filter(function(x){return x.id===%d;})[0], %d)" % (a1, a3))
+    act_latest = bjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages.filter(function(x){return x.id===%d;})[0], %d)" % (a3, a3))
+    act_user = bjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages.filter(function(x){return x.id===%d;})[0], %d)" % (u2, a3))
+    act_status = bjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages.filter(function(x){return x.id===%d;})[0], %d)" % (st, a3))
+    check("v1.3.6: every assistant reply (past T.1 + latest T.3) has 🌿 분기 button; user/status do not",
+          ('data-act="branch" data-id="%d"' % a1) in act_past and "🌿 분기" in act_past
+          and ('data-act="branch" data-id="%d"' % a3) in act_latest and "🌿 분기" in act_latest
+          and 'data-act="branch"' not in act_user and 'data-act="branch"' not in act_status,
+          str((act_past, act_user, act_status)))
+    check("v1.3.6: past reply action bar = 🌿 분기 · ✏️ 편집 · 🗑️ 삭제 (no regen since not latest)",
+          'data-act="regen"' not in act_past and 'data-act="edit"' in act_past and 'data-act="delete"' in act_past
+          and act_past.find('data-act="branch"') < act_past.find('data-act="edit"') < act_past.find('data-act="delete"'), act_past)
+    check("v1.3.6: isBranchableMessage includes assistant chat, excludes status/intro/user",
+          bjs("JSON.stringify([__StoryWeb.isBranchableMessage({role:'assistant',kind:'chat'}), __StoryWeb.isBranchableMessage({role:'assistant',kind:'status'}), __StoryWeb.isBranchableMessage({role:'assistant',kind:'intro'}), __StoryWeb.isBranchableMessage({role:'user',kind:'chat'})])") == "[true,false,false,false]")
+
+    # 가드: busy / summarizing / 내 말 / 상태 메시지 → 모달이 열리지 않음
+    bctx.eval("__StoryWeb.state.busy = true; __StoryWeb.onMessagesClick(__branchEvt('branch', %d));" % a1)
+    check("v1.3.6: branch click while busy does not open the modal (toast shown)",
+          bjs("__StoryWeb.dom.branchModal.hidden") is True and bjs("__StoryWeb.state.branchTargetId") is None
+          and bjs("__toasts.length > 0 && __toasts[__toasts.length - 1].indexOf('생성 중') !== -1") is True, str(bj("__toasts")))
+    bctx.eval("__StoryWeb.state.busy = false; __StoryWeb.state.summarizing = true; __StoryWeb.onMessagesClick(__branchEvt('branch', %d));" % a1)
+    check("v1.3.6: branch click while summarizing does not open the modal",
+          bjs("__StoryWeb.dom.branchModal.hidden") is True and bjs("__StoryWeb.state.branchTargetId") is None)
+    bctx.eval("__StoryWeb.state.summarizing = false;")
+    check("v1.3.6: openBranchModal refuses user message and status message",
+          bjs("__StoryWeb.openBranchModal(%d)" % u2) is False and bjs("__StoryWeb.openBranchModal(%d)" % st) is False
+          and bjs("__StoryWeb.dom.branchModal.hidden") is True)
+
+    # T.1(과거 턴) 답변에서 🌿 분기 → 모달 열림 · 제목 프리필 · 이전 턴 안내 표시
+    bctx.eval("__StoryWeb.onMessagesClick(__branchEvt('branch', %d));" % a1)
+    check("v1.3.6: clicking 🌿 분기 on T.1 opens #branchModal with title prefilled `${title} · 분기 (T.1)` and html.branch-open",
+          bjs("__StoryWeb.state.branchTargetId") == a1 and bjs("__StoryWeb.dom.branchModal.hidden") is False
+          and bjs("__StoryWeb.dom.branchTitleInput.value") == "원본 이야기 · 분기 (T.1)"
+          and bjs("__StoryWeb.dom.branchTitleInput.focused") is True
+          and bjs("document.documentElement.classList.contains('branch-open')") is True,
+          str((bjs("__StoryWeb.dom.branchTitleInput.value"), bjs("__StoryWeb.dom.branchModal.hidden"))))
+    check("v1.3.6: #branchOlderNote is shown for an earlier turn (T.1 < latest T.3)",
+          bjs("__StoryWeb.dom.branchOlderNote.hidden") is False)
+    bctx.eval("__StoryWeb.closeBranchModal();")
+    check("v1.3.6: closeBranchModal hides modal, removes html.branch-open, clears branchTargetId",
+          bjs("__StoryWeb.dom.branchModal.hidden") is True
+          and bjs("document.documentElement.classList.contains('branch-open')") is False
+          and bjs("__StoryWeb.state.branchTargetId") is None)
+    bctx.eval("__StoryWeb.onMessagesClick(__branchEvt('branch', %d));" % a3)
+    check("v1.3.6: opening from the latest turn (T.3) prefills T.3 and keeps #branchOlderNote hidden",
+          bjs("__StoryWeb.dom.branchTitleInput.value") == "원본 이야기 · 분기 (T.3)"
+          and bjs("__StoryWeb.dom.branchOlderNote.hidden") is True)
+    bctx.eval("__StoryWeb.closeBranchModal();")
+
+    # onBranchSubmit 가드: 생성 중이면 분기하지 않는다
+    bctx.eval("__StoryWeb.onMessagesClick(__branchEvt('branch', %d)); __StoryWeb.dom.branchTitleInput.value = '갈라진 길'; __StoryWeb.state.busy = true;" % a1)
+    r_bbusy = js_async(bctx, "__StoryWeb.onBranchSubmit()")
+    check("v1.3.6: onBranchSubmit blocked while busy → false, modal stays, scenario count unchanged",
+          r_bbusy is False and bjs("__StoryWeb.dom.branchModal.hidden") is False
+          and js_async(bctx, "__StoryWeb.dbAll('scenarios').then(function(r){ return r.length; })") == 1)
+    bctx.eval("__StoryWeb.state.busy = false;")
+
+    # 본 흐름: 🌿 분기 만들기 → 새 슬롯 복제 · 즉시 전환 · 모달 닫힘 · 토스트
+    new_id = js_async(bctx, "__StoryWeb.onBranchSubmit()")
+    check("v1.3.6: onBranchSubmit creates a new scenario slot and returns its id",
+          isinstance(new_id, int) and new_id != src_sid, str(new_id))
+    check("v1.3.6: after branching, active story switches to the new branch, modal closes, html.branch-open removed, toast shown",
+          bjs("__StoryWeb.state.activeScenarioId") == new_id
+          and bjs("__StoryWeb.dom.branchModal.hidden") is True
+          and bjs("document.documentElement.classList.contains('branch-open')") is False
+          and bjs("__StoryWeb.state.branchTargetId") is None
+          and bjs("__toasts[__toasts.length - 1] === '새 분기 이야기가 만들어졌어요'") is True,
+          str((bjs("__StoryWeb.state.activeScenarioId"), bj("__toasts")[-1:])))
+    new_sc = bj("__StoryWeb.state.scenario")
+    check("v1.3.6: new scenario keeps settings (systemPrompt/persona/coreRules/generationHints/world) and stores branchedFrom { scenarioId, title, turn }",
+          new_sc.get("title") == "갈라진 길"
+          and new_sc.get("branchedFrom") == {"scenarioId": src_sid, "title": "원본 이야기", "turn": 1}
+          and new_sc.get("systemPrompt") == "세계관 원문"
+          and new_sc.get("persona") == {"name": "헤일리", "text": "페르소나 원문"}
+          and new_sc.get("coreRules") == "대원칙 원문"
+          and new_sc.get("generationHints") == "지침 원문"
+          and new_sc.get("world", {}).get("date_str") == "1991년 9월 1일"
+          and new_sc.get("world", {}).get("location") == "호그와트 급행열차"
+          and new_sc.get("world", {}).get("inventory") == "지팡이"
+          and new_sc.get("world", {}).get("changed_past") == "없음"
+          and new_sc.get("turnCount") == 1, str(new_sc)[:600])
+    new_msgs = bj("__StoryWeb.state.messages")
+    check("v1.3.6: branch messages are sliced through the chosen T.1 reply only (2 messages; T.2/T.3 replies absent)",
+          len(new_msgs) == 2 and [m["role"] for m in new_msgs] == ["user", "assistant"]
+          and new_msgs[0]["content"] == "첫 번째 내 말" and new_msgs[1]["content"] == "첫 번째 답변"
+          and all(m["scenarioId"] == new_id for m in new_msgs)
+          and all(m["id"] not in (u1, a1) for m in new_msgs)
+          and "두 번째 답변" not in json.dumps(new_msgs, ensure_ascii=False)
+          and "세 번째 답변" not in json.dumps(new_msgs, ensure_ascii=False),
+          str([(m.get("id"), m.get("role"), m.get("content")) for m in new_msgs]))
+    check("v1.3.6: copied reply keeps variants + activeVariant + turnNum",
+          new_msgs[1]["turnNum"] == 1 and len(new_msgs[1]["variants"]) == 2
+          and new_msgs[1]["activeVariant"] == 1
+          and new_msgs[1]["variants"][0]["content"] == "(초안)"
+          and new_msgs[1]["variants"][1]["content"] == "첫 번째 답변", str(new_msgs[1])[:400])
+
+    bmem = js_async(bctx, "__memOf(%d)" % new_id)
+    check("v1.3.6: entities filtered by firstTurn <= branchTurn (T.1 + no-firstTurn kept, T.3 dropped) with facts/pinned preserved",
+          bmem["entityNames"] == ["인물1", "인물3"] and bmem["entityPinned"] == ["인물1"]
+          and bmem["entityFacts"] == ["사실1"], str(bmem))
+    check("v1.3.6: events filtered by turnNum <= branchTurn (T.1 + no-turn kept, T.2/T.3 dropped)",
+          bmem["eventTitles"] == ["사건1", "사건0"], str(bmem["eventTitles"]))
+    check("v1.3.6: foreshadowing / summaries / chronicles copied as-is to the new scenario",
+          bmem["fsTitles"] == ["떡밥1", "떡밥2"] and bmem["sumContents"] == ["요약1", "요약2"]
+          and bmem["chronContents"] == ["연대기1"], str(bmem))
+    check("v1.3.6: new branch has 2 messages in IndexedDB with fresh ids (none shared with source)",
+          bmem["msgCount"] == 2 and not (set(bmem["allIds"][5]) & {u1, a1, u2, a2, u3, a3, st}),
+          str(bmem["allIds"][5]))
+
+    smem = js_async(bctx, "__memOf(%d)" % src_sid)
+    check("v1.3.6: source scenario data untouched (7 messages incl. status, all 3 entities/4 events/2 foreshadowing/2 summaries/1 chronicle)",
+          smem["msgCount"] == 7 and len(smem["entityNames"]) == 3 and len(smem["eventTitles"]) == 4
+          and len(smem["fsTitles"]) == 2 and len(smem["sumContents"]) == 2 and len(smem["chronContents"]) == 1
+          and smem["allIds"][5] == [u1, a1, u2, a2, u3, a3, st], str(smem))
+    src_sc = js_async(bctx, "__StoryWeb.dbGet('scenarios', %d)" % src_sid)
+    check("v1.3.6: source scenario record untouched (title/settings, no branchedFrom, turnCount 3)",
+          src_sc.get("title") == "원본 이야기" and "branchedFrom" not in src_sc
+          and src_sc.get("turnCount") == 3 and src_sc.get("systemPrompt") == "세계관 원문"
+          and src_sc.get("world", {}).get("location") == "호그와트 급행열차", str(src_sc)[:300])
+
+    # 원본으로 돌아가 비어 있는 제목 → 기본값, 사용자 메시지 분기 거부
+    js_async(bctx, "__StoryWeb.activateScenario(%d)" % src_sid)
+    r_buser = js_async(bctx, "__StoryWeb.branchFromMessage(%d, 'x')" % u2)
+    check("v1.3.6: branchFromMessage refuses a user message (no new scenario created)",
+          r_buser is False and js_async(bctx, "__StoryWeb.dbAll('scenarios').then(function(r){ return r.length; })") == 2)
+    default_branch_id = js_async(bctx, "__StoryWeb.branchFromMessage(%d, '   ')" % a1)
+    check("v1.3.6: empty title falls back to default `${title} · 분기 (T.1)`",
+          isinstance(default_branch_id, int) and default_branch_id not in (src_sid, new_id)
+          and bjs("__StoryWeb.state.scenario.title") == "원본 이야기 · 분기 (T.1)", str(default_branch_id))
+
+    js_async(bctx, "__StoryWeb.loadScenarioList()")
+    list_html = bjs("__StoryWeb.state.scenarios.map(__StoryWeb.storyItemHtml).join('\\n')")
+    check("v1.3.6: story list shows source + both branches; branched cards show 🌿 원본 이야기 (T.1)에서 분기",
+          list_html.count("🌿 원본 이야기 (T.1)에서 분기") == 2
+          and "에서 분기" in list_html and list_html.count("에서 분기</span>") == 2
+          and ('data-story-switch="%d"' % src_sid) in list_html
+          and ('data-story-switch="%d"' % new_id) in list_html
+          and ('data-story-switch="%d"' % default_branch_id) in list_html, list_html)
+    src_card = bjs("__StoryWeb.storyItemHtml(__StoryWeb.state.scenarios.filter(function(s){return s.id===%d;})[0])" % src_sid)
+    check("v1.3.6: source story card has no branch-origin line",
+          "에서 분기" not in src_card and "story-branch" not in src_card, src_card)
+    sc_titles = bj("__StoryWeb.state.scenarios.map(function(s){ return { id: s.id, title: s.title, branchedFrom: s.branchedFrom || null }; })")
+    check("v1.3.6: story list holds 3 scenarios; branchedFrom metadata saved for both branches and absent on the source",
+          len(sc_titles) == 3
+          and any(t["id"] == src_sid and t["branchedFrom"] is None for t in sc_titles)
+          and any(t["id"] == new_id and t["title"] == "갈라진 길"
+                  and t["branchedFrom"] == {"scenarioId": src_sid, "title": "원본 이야기", "turn": 1} for t in sc_titles)
+          and any(t["id"] == default_branch_id and t["title"] == "원본 이야기 · 분기 (T.1)"
+                  and t["branchedFrom"] == {"scenarioId": src_sid, "title": "원본 이야기", "turn": 1} for t in sc_titles),
+          str(sc_titles))
 
     # ------------------------------------------------------------------
     print("\n============================================")
