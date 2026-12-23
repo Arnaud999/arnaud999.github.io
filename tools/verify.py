@@ -623,11 +623,53 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=5", bool(re.search(r'href="style\.css\?v=5"', html)))
+    check("cache buster style.css?v=6", bool(re.search(r'href="style\.css\?v=6"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=6", bool(re.search(r'src="app\.js\?v=6"', html)))
+    check("cache buster app.js?v=7", bool(re.search(r'src="app\.js\?v=7"', html)))
+    # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
+    m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
+    check("html, body rule has no overflow lock / fixed height",
+          bool(m_htmlbody) and "overflow" not in m_htmlbody.group(1) and "height" not in m_htmlbody.group(1),
+          m_htmlbody.group(1) if m_htmlbody else "no html, body rule")
+    m_body = re.search(r"\nbody\s*\{([^}]*)\}", css, re.S)
+    check("body does not lock scrolling (no overflow: hidden)",
+          bool(m_body) and not re.search(r"overflow\s*:\s*hidden", m_body.group(1)),
+          m_body.group(1) if m_body else "no body rule")
+    m_app = re.search(r"#app\s*\{([^}]*)\}", css, re.S)
+    check("#app uses min-height 100vh/100dvh (not fixed height lock)",
+          bool(m_app) and "min-height: 100vh" in m_app.group(1) and "min-height: 100dvh" in m_app.group(1)
+          and not re.search(r"(?<!min-)\bheight\s*:\s*100(d?vh|%)", m_app.group(1)),
+          m_app.group(1) if m_app else "no #app rule")
+    m_top = re.search(r"#topbar\s*\{([^}]*)\}", css, re.S)
+    check("#topbar is sticky at top with solid var(--header-bg) (no backdrop-filter)",
+          bool(m_top) and re.search(r"position\s*:\s*(sticky|fixed)", m_top.group(1)) is not None
+          and re.search(r"top\s*:\s*0", m_top.group(1)) is not None
+          and "background: var(--header-bg)" in m_top.group(1)
+          and "backdrop-filter" not in m_top.group(1)
+          and "rgba(" not in m_top.group(1),
+          m_top.group(1) if m_top else "no #topbar rule")
+    m_story = re.search(r"#story\s*\{([^}]*)\}", css, re.S)
+    check("#story is not an inner scroller (no overflow-y: auto)",
+          bool(m_story) and "overflow-y" not in m_story.group(1)
+          and "overflow:" not in m_story.group(1)
+          and "-webkit-overflow-scrolling" not in m_story.group(1),
+          m_story.group(1) if m_story else "no #story rule")
+    m_wrap = re.search(r"#composerWrap\s*\{([^}]*)\}", css, re.S)
+    check("#composerWrap is sticky at bottom",
+          bool(m_wrap) and re.search(r"position\s*:\s*(sticky|fixed)", m_wrap.group(1)) is not None
+          and re.search(r"bottom\s*:\s*0", m_wrap.group(1)) is not None,
+          m_wrap.group(1) if m_wrap else "no #composerWrap rule")
+    check("index.html wraps suggestBar + composer in #composerWrap",
+          'id="composerWrap"' in html
+          and html.find('id="composerWrap"') < html.find('id="suggestBar"') < html.find('id="composer"')
+          and html.find('id="composer"') < html.find('id="toastWrap"'))
+    check("app.js scrolls the document (no dom.story.scrollTop/scrollHeight)",
+          "dom.story.scrollTop" not in app_src and "dom.story.scrollHeight" not in app_src
+          and "dom.story.clientHeight" not in app_src
+          and "document.scrollingElement" in app_src and "window.scrollTo" in app_src
+          and "window.scrollY" in app_src and "window.innerHeight" in app_src)
     check("header has story switcher button",
           'id="btnStories"' in html and "'btnStories'" in app_src
           and "dom.btnStories.addEventListener('click', openStories)" in app_src)

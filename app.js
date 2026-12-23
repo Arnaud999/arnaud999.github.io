@@ -1036,8 +1036,9 @@ function loadOlder() {
   if (state.loadingOlder || !state.hasOlder || !state.messages.length) return;
   state.loadingOlder = true;
   var firstId = state.messages[0].id;
-  var prevHeight = dom.story.scrollHeight;
-  var prevTop = dom.story.scrollTop;
+  /* 문서(document) 스크롤 기준으로 스크롤 위치를 보존한다 */
+  var prevHeight = docScrollHeight();
+  var prevTop = getWindowScrollY();
   loadMessagePage(state.activeScenarioId, firstId, 80).then(function (page) {
     if (page.rows.length) {
       state.messages = page.rows.map(normalizeMessage).concat(state.messages);
@@ -1045,7 +1046,7 @@ function loadOlder() {
     state.hasOlder = page.hasOlder;
     state.loadingOlder = false;
     renderMessages();
-    dom.story.scrollTop = prevTop + (dom.story.scrollHeight - prevHeight);
+    setWindowScrollY(prevTop + (docScrollHeight() - prevHeight));
   }).catch(function (e) {
     state.loadingOlder = false;
     showToast('이전 대화를 불러오지 못했어요: ' + (e.message || e), 'error');
@@ -1240,15 +1241,46 @@ function updateStreamDom() {
   if (stick) scrollToBottom();
 }
 
+/* ---------------- 문서 스크롤 헬퍼 (iOS 26 PWA 상단 흐림 근본 수정) ----------------
+   #story 안쪽 스크롤러 대신 문서 자체를 스크롤한다. */
+function docScroller() {
+  return document.scrollingElement || document.documentElement;
+}
+
+function docScrollHeight() {
+  var el = docScroller();
+  return (el && el.scrollHeight) || 0;
+}
+
+function getWindowScrollY() {
+  if (typeof window.scrollY === 'number') return window.scrollY;
+  var el = docScroller();
+  return (el && el.scrollTop) || 0;
+}
+
+function setWindowScrollY(y) {
+  if (typeof window.scrollTo === 'function') {
+    window.scrollTo(0, y);
+  } else {
+    var el = docScroller();
+    if (el) el.scrollTop = y;
+  }
+}
+
 function isNearBottom() {
   if (!dom.story) return true;
-  return (dom.story.scrollHeight - dom.story.scrollTop - dom.story.clientHeight) < 160;
+  var el = docScroller();
+  if (!el) return true;
+  var vh = window.innerHeight || el.clientHeight || 0;
+  return (el.scrollHeight - getWindowScrollY() - vh) < 160;
 }
 
 function scrollToBottom(force) {
   if (!dom.story) return;
   if (force || isNearBottom()) {
-    dom.story.scrollTop = dom.story.scrollHeight;
+    var el = docScroller();
+    if (!el) return;
+    setWindowScrollY(el.scrollHeight);
   }
 }
 
@@ -3375,7 +3407,7 @@ function bindGlobalEvents() {
   dom.input.addEventListener('input', autoGrowInput);
   dom.input.addEventListener('keydown', onInputKeydown);
   dom.suggestBar.addEventListener('click', onSuggestBarClick);
-  dom.story.addEventListener('scroll', function () {}, { passive: true });
+  window.addEventListener('scroll', function () {}, { passive: true });
 
   // 설정
   dom.btnToggleKey.addEventListener('click', toggleKeyVisibility);

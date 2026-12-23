@@ -74,20 +74,28 @@ html[data-theme="light"] {
 
 * { -webkit-tap-highlight-color: transparent; }
 
+/* 문서(document) 자체가 스크롤러다 — html/body 를 overflow:hidden·고정 높이로 잠그지 않는다.
+   iOS 26 홈 화면 PWA 의 Liquid Glass "scroll pocket" 상단 흐림은 안쪽 스크롤러(#story)와
+   잠긴 문서에서 발생하므로, 문서 스크롤 + 불투명 sticky 헤더/푸터 조합으로 근본 수정한다. */
 html, body {
-  height: 100%;
   margin: 0;
   padding: 0;
 }
 
+html {
+  background: var(--bg);
+  scroll-behavior: auto;
+}
+
 body {
+  min-height: 100vh;
+  min-height: 100dvh;
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 15px;
   -webkit-font-smoothing: antialiased;
   -webkit-text-size-adjust: 100%;
-  overflow: hidden;
   overscroll-behavior: none;
 }
 
@@ -100,8 +108,8 @@ button { cursor: pointer; }
 #app {
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  height: 100dvh;
+  min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   max-width: 820px;
   margin: 0 auto;
@@ -119,8 +127,12 @@ button { cursor: pointer; }
   /* 불투명 단색 배경 — 흐림(blur)/반투명 금지: 스크롤된 본문이 비쳐 보이지 않게 한다 */
   background: var(--header-bg);
   border-bottom: 1px solid var(--line-soft);
-  position: relative;
+  /* 문서가 스크롤되는 동안 상단에 고정되는 불투명 헤더 */
+  position: sticky;
+  top: 0;
   z-index: 20;
+  width: 100%;
+  box-sizing: border-box;
   isolation: isolate;
 }
 
@@ -191,16 +203,13 @@ button { cursor: pointer; }
 #modelSelect:focus { border-color: var(--accent); }
 
 /* ---------------- 소설형 본문 ---------------- */
+/* 안쪽 스크롤러가 아니라 자연스럽게 자라서 문서 스크롤에 맡긴다 */
 #story {
-  flex: 1 1 auto;
-  min-height: 0;
+  flex: 1 0 auto;
   position: relative;
   z-index: 0;
-  overflow-y: auto;
-  -webkit-overflow-scrolling: touch;
   background: var(--bg);
   padding: 14px 18px 22px;
-  scroll-behavior: auto;
 }
 
 #messages {
@@ -467,6 +476,18 @@ em.action {
 }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* ---------------- 하단 고정 래퍼(추천 대답 + 입력창) ---------------- */
+#composerWrap {
+  flex: 0 0 auto;
+  position: sticky;
+  bottom: 0;
+  z-index: 15;
+  width: 100%;
+  max-width: 820px;
+  margin: 0 auto;
+  background: var(--bg);
+}
+
 /* ---------------- 💡 추천 대답 ---------------- */
 .suggest-bar {
   flex: 0 0 auto;
@@ -643,10 +664,16 @@ em.action {
 .sheet-spacer { flex: 1 1 auto; }
 .sheet-close { font-size: 16px; }
 
+/* 시트 내부 스크롤이 뒤의 문서 스크롤로 이어지지 않게 한다 */
+.sheet {
+  overscroll-behavior: contain;
+}
+
 .sheet-body {
   flex: 1 1 auto;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 12px 14px calc(28px + env(safe-area-inset-bottom, 0px));
 }
 
@@ -1057,6 +1084,7 @@ textarea { resize: vertical; line-height: 1.55; }
   position: fixed;
   inset: 0;
   z-index: 90;
+  overscroll-behavior: contain;
 }
 .welcome {
   display: flex;
