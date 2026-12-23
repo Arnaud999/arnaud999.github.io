@@ -214,7 +214,7 @@ def main():
     check("apple-mobile-web-app-status-bar-style black-translucent", 'black-translucent' in html)
     check("manifest link + apple-touch-icon", 'rel="manifest"' in html and 'rel="apple-touch-icon"' in html)
     check("no external <script src=http(s)>", not re.search(r'<script[^>]+src="https?://', html))
-    check("only local css/app.js included", 'href="style.css"' in html and 'src="app.js"' in html)
+    check("only local css/app.js included", bool(re.search(r'href="style\.css(\?v=\d+)?"', html)) and bool(re.search(r'src="app\.js(\?v=\d+)?"', html)))
     check("no CDN link rel stylesheet http(s)", not re.search(r'<link[^>]+href="https?://', html))
     check("index html contains all DOM ids referenced via dom.X",
           all(('id="' + i + '"') in html for i in set(re.findall(r'\bdom\.([A-Za-z0-9_]+)\b', app_src))))
