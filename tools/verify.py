@@ -528,7 +528,13 @@ def main():
     section("6. HTML/CSS 요구사항")
     check("viewport-fit=cover", 'viewport-fit=cover' in html)
     check("apple-mobile-web-app-capable", 'name="apple-mobile-web-app-capable"' in html and 'content="yes"' in html)
-    check("apple-mobile-web-app-status-bar-style black-translucent", 'black-translucent' in html)
+    check("apple-mobile-web-app-status-bar-style default (not black-translucent)",
+          'name="apple-mobile-web-app-status-bar-style" content="default"' in html
+          and 'black-translucent' not in html)
+    check("theme-color meta present (#141518) and applyTheme syncs it per theme",
+          '<meta name="theme-color" content="#141518">' in html
+          and "meta[name=\"theme-color\"]" in app_src
+          and "theme === 'dark' ? '#141518' : '#f7f4ee'" in app_src)
     check("manifest link + apple-touch-icon", 'rel="manifest"' in html and 'rel="apple-touch-icon"' in html)
     check("no external <script src=http(s)>", not re.search(r'<script[^>]+src="https?://', html))
     check("only local css/app.js included", bool(re.search(r'href="style\.css(\?v=\d+)?"', html)) and bool(re.search(r'src="app\.js(\?v=\d+)?"', html)))
@@ -554,6 +560,10 @@ def main():
     check("html has *행동* quick button & 💡 suggest button", 'id="btnAction"' in html and 'id="btnSuggest"' in html)
     check("style has single-border input focus-within", ".input-row:focus-within" in css and "#input:focus" in css and "box-shadow: none" in css)
     check("manifest JSON valid with icons", manifest["display"] == "standalone" and len(manifest["icons"]) == 3)
+    check("manifest theme/background colors are opaque hex (no alpha), no translucency keys",
+          re.fullmatch(r"#[0-9a-fA-F]{6}", manifest.get("theme_color", "")) is not None
+          and re.fullmatch(r"#[0-9a-fA-F]{6}", manifest.get("background_color", "")) is not None
+          and "translucent" not in json.dumps(manifest).lower())
 
     # ------------------------------------------------------------------
     section("7. app.js 기능 키워드")
@@ -615,7 +625,7 @@ def main():
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=4", bool(re.search(r'src="app\.js\?v=4"', html)))
+    check("cache buster app.js?v=5", bool(re.search(r'src="app\.js\?v=5"', html)))
     check("header has story switcher button",
           'id="btnStories"' in html and "'btnStories'" in app_src
           and "dom.btnStories.addEventListener('click', openStories)" in app_src)
