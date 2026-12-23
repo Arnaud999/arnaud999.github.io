@@ -627,7 +627,7 @@ def main():
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=10", bool(re.search(r'src="app\.js\?v=10"', html)))
+    check("cache buster app.js?v=11", bool(re.search(r'src="app\.js\?v=11"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.3.0 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.3.0" in html)
-    check("app.js APP_VERSION bumped to 1.3.0", "var APP_VERSION = '1.3.0';" in app_src)
+    check("html has version caption 버전 v1.3.1 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.1" in html)
+    check("app.js APP_VERSION bumped to 1.3.1", "var APP_VERSION = '1.3.1';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1257,6 +1257,51 @@ def main():
     unpinned_row = js_async(fctx, "__StoryWeb.dbGet('entities', " + str(pin_eid) + ").then(function(e){ return {pinned: e.pinned, important: e.important}; })")
     check("toggle-pin-entity again clears pinned & important",
           unpinned_row == {"pinned": 0, "important": 0}, str(unpinned_row))
+
+    # ------------------------------------------------------------------
+    section("14. 인물 facts 상한 확대·새 사실 앞에 붙이기")
+
+    # (1) describeEntity: facts 10개·550자
+    m_desc = _block(app_src, "function describeEntity(e)", "function buildSystemPrompt")
+    check("describeEntity sends up to 10 facts (slice(0, 10))",
+          "e.facts.slice(0, 10).join(' ; ')" in m_desc and "slice(0, 6)" not in m_desc)
+    check("describeEntity clips facts at 550 chars", "clip(e.facts.slice(0, 10).join(' ; '), 550)" in m_desc)
+    desc_facts = js("__StoryWeb.describeEntity({name:'테스트', category:'current', traits:'t', attitude:'a', "
+                    "facts:['F1','F2','F3','F4','F5','F6','F7','F8','F9','F10','F11','F12']})")
+    check("describeEntity includes 10th fact but not 11th/12th",
+          "F10" in desc_facts and "F11" not in desc_facts and "F12" not in desc_facts, desc_facts)
+    ctx.eval("var __longFacts = []; for (var __i = 0; __i < 10; __i++) __longFacts.push('사실' + __i + '_' + new Array(80).join('x'));"
+             "var __descLong = __StoryWeb.describeEntity({name:'긴카드', category:'current', traits:'t', facts:__longFacts});")
+    long_seg = js("__descLong.split('알려진 사실: ')[1]")
+    check("describeEntity long facts segment clipped to 550 chars (ends with …)",
+          isinstance(long_seg, str) and len(long_seg) <= 550 and long_seg.endswith("…"),
+          str(len(long_seg) if isinstance(long_seg, str) else long_seg))
+
+    # (2) 기능 테스트: 새 사실 prepend + 중복 제거 + 30개 상한 유지
+    sid_facts = js_async(fctx, "__StoryWeb.createScenario({title:'사실 테스트'})")
+    js_async(fctx, "__StoryWeb.applySummaryResult({entity_updates:[{name:'테스트 인물', category:'current', traits:'t', "
+                   "attitude:'a', new_facts:['오래된 사실 1','오래된 사실 2'], first_turn:1}]}, "
+                   "{minTurn:1, maxTurn:1, turnRange:'1턴', chronicleBatch:null, chunkMsgs:[]})")
+    first_ent = js_async(fctx, "__StoryWeb.dbByIndex('entities','scenarioId'," + str(sid_facts) + ").then(function(r){ return r[0]; })")
+    check("new entity stores initial facts in order",
+          first_ent and first_ent["facts"] == ["오래된 사실 1", "오래된 사실 2"], str(first_ent.get("facts") if first_ent else None))
+    js_async(fctx, "__StoryWeb.applySummaryResult({entity_updates:[{name:'테스트 인물', "
+                   "new_facts:['새 사실 A','오래된 사실 1','새 사실 B']}]}, "
+                   "{minTurn:2, maxTurn:2, turnRange:'2턴', chronicleBatch:null, chunkMsgs:[]})")
+    merged_ent = js_async(fctx, "__StoryWeb.dbByIndex('entities','scenarioId'," + str(sid_facts) + ").then(function(r){ return r[0]; })")
+    check("existing entity facts: new unique facts prepended to front (old kept behind, dup skipped)",
+          merged_ent and merged_ent["facts"] == ["새 사실 A", "새 사실 B", "오래된 사실 1", "오래된 사실 2"],
+          str(merged_ent.get("facts") if merged_ent else None))
+    desc_merged = js("__StoryWeb.describeEntity(" + json.dumps(merged_ent, ensure_ascii=False) + ")") if merged_ent else ""
+    check("describeEntity shows newest prepended fact before older minor fact",
+          "새 사실 A" in desc_merged and desc_merged.find("새 사실 A") < desc_merged.find("오래된 사실 1"), desc_merged)
+    js_async(fctx, "__StoryWeb.applySummaryResult({entity_updates:[{name:'테스트 인물', "
+                   "new_facts:" + json.dumps(["F%02d" % i for i in range(1, 36)], ensure_ascii=False) + "}]}, "
+                   "{minTurn:3, maxTurn:3, turnRange:'3턴', chronicleBatch:null, chunkMsgs:[]})")
+    capped_ent = js_async(fctx, "__StoryWeb.dbByIndex('entities','scenarioId'," + str(sid_facts) + ").then(function(r){ return r[0]; })")
+    check("entity facts capped at 30 with newest at the front (F01..F30)",
+          capped_ent and len(capped_ent["facts"]) == 30 and capped_ent["facts"][0] == "F01" and capped_ent["facts"][29] == "F30",
+          str((len(capped_ent["facts"]) if capped_ent else None, (capped_ent["facts"][:2] + capped_ent["facts"][-2:]) if capped_ent else None)))
 
     # ------------------------------------------------------------------
     print("\n============================================")

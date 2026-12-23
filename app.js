@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.3.0';
+var APP_VERSION = '1.3.1';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -471,7 +471,7 @@ function describeEntity(e) {
   var pieces = [];
   if (String(e.traits || '').trim()) pieces.push('성격/특징: ' + clip(e.traits, 220));
   if (String(e.attitude || '').trim()) pieces.push('관계성/태도: ' + clip(e.attitude, 220));
-  if (Array.isArray(e.facts) && e.facts.length) pieces.push('알려진 사실: ' + clip(e.facts.slice(0, 6).join(' ; '), 320));
+  if (Array.isArray(e.facts) && e.facts.length) pieces.push('알려진 사실: ' + clip(e.facts.slice(0, 10).join(' ; '), 550));
   if (!pieces.length && String(e.fixedNote || '').trim()) pieces.push('고정 설정: ' + clip(e.fixedNote, 220));
   var first = e.firstTurn ? (' · 첫 등장 T.' + e.firstTurn) : '';
   var body = pieces.length ? pieces.join(' / ') : '(기록 없음)';
@@ -2349,8 +2349,12 @@ async function applySummaryResult(parsed, ctx) {
         if (traits) existing.traits = traits;
         if (attitude) existing.attitude = attitude;
         var facts = Array.isArray(existing.facts) ? existing.facts.slice() : [];
-        newFacts.forEach(function (fct) { if (fct && facts.indexOf(fct) === -1) facts.push(fct); });
-        existing.facts = facts.slice(-40);
+        var freshFacts = [];
+        newFacts.forEach(function (fct) {
+          if (fct && facts.indexOf(fct) === -1 && freshFacts.indexOf(fct) === -1) freshFacts.push(fct);
+        });
+        // 새로 밝혀진 사실을 앞에 붙여, 오래된 사소한 사실에 밀려 프롬프트 상한 밖으로 밀리지 않게 한다
+        existing.facts = freshFacts.concat(facts).slice(0, 30);
         if ((!existing.firstTurn || existing.firstTurn === 0) && !isNaN(firstTurnV) && firstTurnV > 0) existing.firstTurn = firstTurnV;
         existing.active = 1;
         existing.updatedAt = ts;
