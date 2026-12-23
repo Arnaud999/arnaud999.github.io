@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=8", bool(re.search(r'href="style\.css\?v=8"', html)))
+    check("cache buster style.css?v=9", bool(re.search(r'href="style\.css\?v=9"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=9", bool(re.search(r'src="app\.js\?v=9"', html)))
+    check("cache buster app.js?v=10", bool(re.search(r'src="app\.js\?v=10"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -915,9 +915,9 @@ def main():
     section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
     check("html has btnForceReload with label 🔄 최신 버전 새로고침",
           'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
-    check("html has version caption 버전 v1.2.1 (#appVersion)",
-          'id="appVersion"' in html and "버전 v1.2.1" in html)
-    check("app.js APP_VERSION bumped to 1.2.1", "var APP_VERSION = '1.2.1';" in app_src)
+    check("html has version caption 버전 v1.3.0 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.3.0" in html)
+    check("app.js APP_VERSION bumped to 1.3.0", "var APP_VERSION = '1.3.0';" in app_src)
     check("app.js binds btnForceReload click → forceReload",
           "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
     check("forceReload clears CacheStorage and updates service workers",
@@ -1016,6 +1016,247 @@ def main():
     check("app.js still binds btnMemory click and updates #memDot badge",
           "dom.btnMemory.addEventListener('click', openMemory)" in app_src
           and "dom.memDot.hidden = !dot" in app_src and "'memDot'" in app_src)
+
+    # ------------------------------------------------------------------
+    section("12. v1.3.0 — 상세 영수증 · 턴수 · 책 아이콘 · 글자 크기")
+
+    # (1) 상세 영수증 + 턴수: buildMetaParts
+    check("app.js builds receipt via buildMetaParts(m) and escapes joined meta",
+          "var metaParts = buildMetaParts(m);" in app_src
+          and "esc(metaParts.join(' · '))" in app_src)
+
+    def meta_js(expr):
+        return jsjson("__StoryWeb.buildMetaParts(" + expr + ")")
+
+    full_parts = meta_js("{role:'assistant', kind:'chat', turnNum:12, model:'google/gemini-3.8-flash', "
+                         "variants:[{content:'x', promptTokens:3120, completionTokens:842, costUsd:0.00321}], activeVariant:0}")
+    check("buildMetaParts: T.turn first, then model label",
+          len(full_parts) == 4 and full_parts[0] == "T.12" and full_parts[1] == "플래시 3.8", str(full_parts))
+    check("buildMetaParts: token breakdown '입력 N · 출력 N' from active variant",
+          full_parts[2] == js("'입력 '+(3120).toLocaleString()+' · 출력 '+(842).toLocaleString()"),
+          str(full_parts[2] if len(full_parts) > 2 else full_parts))
+    check("buildMetaParts: cost '$' + 6 decimals + ' (약 N원)' (1350 KRW/USD)",
+          len(full_parts) == 4 and full_parts[3] == "$0.003210 (약 " + js("(Math.round(0.00321*1350)).toLocaleString()") + "원)",
+          str(full_parts[3] if len(full_parts) > 3 else full_parts))
+    check("buildMetaParts: $6 decimals literal (0.003210 not 0.0032)",
+          "$0.003210 " in js("__StoryWeb.buildMetaParts({role:'assistant', kind:'chat', turnNum:1, variants:[{costUsd:0.00321}]}).join('|')"))
+    check("buildMetaParts: sub-1원 cost shown with 1 decimal (0.0002 → 약 0.3원)",
+          meta_js("{role:'assistant', kind:'chat', turnNum:1, variants:[{costUsd:0.0002}]}")[-1] == "$0.000200 (약 0.3원)",
+          str(meta_js("{role:'assistant', kind:'chat', turnNum:1, variants:[{costUsd:0.0002}]}")))
+    check("buildMetaParts: completionTokens only → '출력 N tok' (no 입력)",
+          meta_js("{role:'assistant', kind:'chat', turnNum:3, model:'anthropic/claude-sonnet-5', variants:[{completionTokens:512}]}")
+          == ["T.3", "클로드 소넷 5", "출력 512 tok"],
+          str(meta_js("{role:'assistant', kind:'chat', turnNum:3, model:'anthropic/claude-sonnet-5', variants:[{completionTokens:512}]}")))
+    check("buildMetaParts: promptTokens only → no token part",
+          meta_js("{role:'assistant', kind:'chat', turnNum:4, model:'google/gemini-3-flash-preview', variants:[{promptTokens:900}]}")
+          == ["T.4", "플래시 3"],
+          str(meta_js("{role:'assistant', kind:'chat', turnNum:4, model:'google/gemini-3-flash-preview', variants:[{promptTokens:900}]}")))
+    check("buildMetaParts: intro (turnNum 0) has no T. prefix",
+          meta_js("{role:'assistant', kind:'intro', turnNum:0, model:'google/gemini-3.8-flash', variants:[{content:'intro'}]}")
+          == ["플래시 3.8"])
+    check("buildMetaParts: user / status messages get no receipt",
+          meta_js("{role:'user', kind:'chat', turnNum:7, model:'google/gemini-3.8-flash'}") == []
+          and meta_js("{role:'assistant', kind:'status', turnNum:7, model:'/상태'}") == [])
+    check("buildMetaParts: follows activeVariant (version switch)",
+          meta_js("{role:'assistant', kind:'chat', turnNum:2, variants:[{completionTokens:10}, {completionTokens:20}], activeVariant:1}")
+          == ["T.2", "출력 20 tok"],
+          str(meta_js("{role:'assistant', kind:'chat', turnNum:2, variants:[{completionTokens:10}, {completionTokens:20}], activeVariant:1}")))
+    check("buildMetaParts: null costUsd adds no cost",
+          meta_js("{role:'assistant', kind:'chat', turnNum:5, model:'google/gemini-3.8-flash', variants:[{completionTokens:100, costUsd:null}]}")
+          == ["T.5", "플래시 3.8", "출력 100 tok"])
+    check("old 4-decimal cost format removed from app.js", "toFixed(4)" not in app_src)
+    check("krw conversion uses 1350 in formatApproxKrw", "var krw = Number(costUsd) * 1350;" in app_src)
+
+    # (2) 헤더 이야기 목록 버튼 — 모노크롬 책 아이콘
+    m_story_btn = re.search(r'<button id="btnStories"[^>]*>(.*?)</button>', html, re.S)
+    story_btn_html = m_story_btn.group(1) if m_story_btn else ""
+    check("btnStories replaced 📖 emoji with inline <svg> (no 📖 left inside button)",
+          bool(m_story_btn) and "<svg" in story_btn_html and "📖" not in story_btn_html, story_btn_html[:160])
+    m_story_svg = re.search(r'<svg[^>]*class="story-icon"[^>]*>', story_btn_html)
+    story_svg_tag = m_story_svg.group(0) if m_story_svg else ""
+    check("story icon svg is monochrome currentColor outline (19x19, viewBox 24, stroke 1.8, round caps)",
+          'width="19"' in story_svg_tag and 'height="19"' in story_svg_tag and 'viewBox="0 0 24 24"' in story_svg_tag
+          and 'fill="none"' in story_svg_tag and 'stroke="currentColor"' in story_svg_tag
+          and 'stroke-width="1.8"' in story_svg_tag and 'stroke-linecap="round"' in story_svg_tag
+          and 'stroke-linejoin="round"' in story_svg_tag and 'aria-hidden="true"' in story_svg_tag,
+          story_svg_tag)
+    check("story icon svg is an open-book outline (left/right pages + spine)",
+          story_btn_html.count("<path") == 3 and "M12 6.5V19.1" in story_btn_html,
+          story_btn_html[:200])
+    check("css colors .story-icon with currentColor (same muted tone as ☰ / mem icon)",
+          ".story-btn .story-icon { color: currentColor; }" in css)
+    check("app.js still binds btnStories click → openStories",
+          "dom.btnStories.addEventListener('click', openStories)" in app_src)
+
+    # (3) 글자 크기 설정
+    check("DEFAULT_SETTINGS includes fontSize 'medium'",
+          "fontSize: 'medium'" in app_src and jsjson("__StoryWeb.DEFAULT_SETTINGS.fontSize") == "medium")
+    check("html default <html data-font=\"medium\">", 'data-font="medium"' in html)
+    m_settings = re.search(r'<section id="settingsSheet".*?</section>', html, re.S)
+    settings_html = m_settings.group(0) if m_settings else ""
+    check("settingsSheet has #fontSizeGroup with 작게/보통/크게 buttons",
+          'id="fontSizeGroup"' in settings_html
+          and 'data-font-size="small"' in settings_html and 'data-font-size="medium"' in settings_html
+          and 'data-font-size="large"' in settings_html
+          and "작게" in settings_html and "보통" in settings_html and "크게" in settings_html)
+    check("medium button is marked active by default in html",
+          re.search(r'class="seg-btn active"[^>]*data-font-size="medium"', settings_html) is not None)
+    check("DOM_IDS includes fontSizeGroup", "'fontSizeGroup'" in app_src)
+    check("app.js binds fontSizeGroup click → applyFontSize + setSetting('fontSize')",
+          "dom.fontSizeGroup.addEventListener('click'" in app_src
+          and "setSetting('fontSize', val);" in app_src and "applyFontSize(val);" in app_src)
+    check("initApp applies saved fontSize on load", "applyFontSize(state.settings.fontSize);" in app_src)
+    check("fillSettingsForm refreshes font-size buttons (updateFontSizeButtons)",
+          "updateFontSizeButtons();" in app_src
+          and "dom.lengthGuideField.style.opacity = dom.setLengthGuideOn.checked ? '' : '0.55';\n  updateFontSizeButtons();" in app_src)
+    check("applyFontSize sets html[data-font] via documentElement.setAttribute",
+          "document.documentElement.setAttribute('data-font', s);" in app_src)
+
+    check("normalizeFontSize: small/large/medium valid; others → medium",
+          [js("__StoryWeb.normalizeFontSize('" + v + "')") for v in ["small", "medium", "large"]] == ["small", "medium", "large"]
+          and js("__StoryWeb.normalizeFontSize('huge')") == "medium"
+          and js("__StoryWeb.normalizeFontSize(null)") == "medium"
+          and js("__StoryWeb.normalizeFontSize(undefined)") == "medium")
+
+    # applyFontSize 를 가짜 document 로 실행해 속성값 확인 (이후 story ctx 테스트에는 영향 없음)
+    ctx.eval("globalThis.document = { documentElement: { __attrs: {}, setAttribute: function(k, v){ this.__attrs[k] = v; }, "
+             "getAttribute: function(k){ return this.__attrs[k]; } } };")
+    ret_l = js("__StoryWeb.applyFontSize('large')")
+    attr_l = js("document.documentElement.getAttribute('data-font')")
+    ret_x = js("__StoryWeb.applyFontSize('bogus')")
+    attr_x = js("document.documentElement.getAttribute('data-font')")
+    check("applyFontSize('large') sets html data-font=large and returns it", ret_l == "large" and attr_l == "large", str((ret_l, attr_l)))
+    check("applyFontSize('bogus') falls back to medium", ret_x == "medium" and attr_x == "medium", str((ret_x, attr_x)))
+
+    # CSS: 보통 = 기존 크기 그대로, 작게/크게 ±2px, 넓은 화면(≥700px)도 동일 규칙
+    m_root = re.search(r":root\s*\{([^}]*)\}", css, re.S)
+    root_css = m_root.group(1) if m_root else ""
+    check("css :root still defines --story-size: 16.5px · --story-lh: 1.9",
+          "--story-size: 16.5px;" in root_css and "--story-lh: 1.9;" in root_css)
+    check("css html[data-font] rules: small 14.5px · medium 16.5px · large 18.5px",
+          'html[data-font="small"] { --story-size: 14.5px; }' in css
+          and 'html[data-font="medium"] { --story-size: 16.5px; }' in css
+          and 'html[data-font="large"] { --story-size: 18.5px; }' in css)
+    m_wide = re.search(r"@media \(min-width: 700px\)\s*\{(.*?)\n\}", css, re.S)
+    wide_css = m_wide.group(1) if m_wide else ""
+    check("css ≥700px overrides: small 15px · medium 17px (기존 크기 유지) · large 19px",
+          'html[data-font="small"] { --story-size: 15px; }' in wide_css
+          and 'html[data-font="medium"] { --story-size: 17px; }' in wide_css
+          and 'html[data-font="large"] { --story-size: 19px; }' in wide_css)
+    m_asst = re.search(r"\.msg\.assistant \.msg-content\s*\{([^}]*)\}", css, re.S)
+    check("assistant .msg-content still uses var(--story-size)/var(--story-lh)",
+          bool(m_asst) and "font-size: var(--story-size);" in m_asst.group(1)
+          and "line-height: var(--story-lh);" in m_asst.group(1))
+    m_bubble = re.search(r"\.msg\.user \.bubble\s*\{([^}]*)\}", css, re.S)
+    check("user .bubble follows --story-size - 1px (medium = 15.5px, 기존과 동일)",
+          bool(m_bubble) and "font-size: calc(var(--story-size) - 1px);" in m_bubble.group(1),
+          m_bubble.group(1) if m_bubble else "")
+    m_meta = re.search(r"\n\.msg-meta\s*\{([^}]*)\}", css, re.S)
+    meta_css = m_meta.group(1) if m_meta else ""
+    check("msg-meta wraps cleanly on mobile (no nowrap/ellipsis/overflow hidden)",
+          "white-space: normal;" in meta_css and "overflow-wrap: anywhere;" in meta_css
+          and "nowrap" not in meta_css and "text-overflow" not in meta_css and "overflow: hidden" not in meta_css,
+          meta_css)
+    check("css has .seg-group grid and .seg-btn / .seg-btn.active styles",
+          ".seg-group {" in css and ".seg-btn {" in css and ".seg-btn.active {" in css
+          and 'grid-template-columns: repeat(3, 1fr);' in css)
+
+    # ------------------------------------------------------------------
+    section("13. 기억 시트 정렬 — 중요 사건·중요 인물 맨 위로")
+
+    # (1) 순수 함수: sortEventsForSheet
+    ev_sorted = jsjson("__StoryWeb.sortEventsForSheet(["
+                       "{id:1, importance:'보통', turnNum:40},"
+                       "{id:2, importance:'높음', turnNum:10},"
+                       "{id:3, importance:'높음', turnNum:30},"
+                       "{id:4, importance:'높음', turnNum:30},"
+                       "{id:5, importance:'낮음', turnNum:50},"
+                       "{id:6, importance:'보통', turnNum:20}])")
+    check("sortEventsForSheet: 높음 first → 보통 → others, same importance turnNum desc then id desc",
+          [e["id"] for e in ev_sorted] == [4, 3, 2, 1, 6, 5], str([e["id"] for e in ev_sorted]))
+    ctx.eval("var __evIn = [{id:1, importance:'보통', turnNum:40}, {id:2, importance:'높음', turnNum:10}];"
+             "var __evOut = __StoryWeb.sortEventsForSheet(__evIn);")
+    check("sortEventsForSheet returns a copy (does not mutate state.memory.events)",
+          js("__evIn[0].id") == 1 and js("__evOut !== __evIn") is True)
+
+    # (2) 순수 함수: 인물 고정 + 정렬
+    check("isEntityPinned accepts pinned or important flag",
+          js("__StoryWeb.isEntityPinned({pinned:1})") is True
+          and js("__StoryWeb.isEntityPinned({important:true})") is True
+          and js("__StoryWeb.isEntityPinned({})") is False)
+    ent_sorted = jsjson("__StoryWeb.sortEntitiesForSheet(["
+                        "{id:1, name:'양말 요정', category:'lore', facts:['a'], attitude:''},"
+                        "{id:2, name:'드레이코', category:'current', facts:['a'], attitude:'경계', traits:'거만'},"
+                        "{id:3, name:'톰 리들', category:'current', facts:['a','b','c'], attitude:'계산적', traits:'냉철'},"
+                        "{id:4, name:'해그리드', category:'current', facts:[], attitude:'', traits:''},"
+                        "{id:5, name:'지팡이 장수', category:'mirror', facts:['a'], attitude:'', traits:''},"
+                        "{id:6, name:'고정된 조연', category:'lore', facts:[], attitude:'', traits:'', pinned:true}])")
+    check("sortEntitiesForSheet: pinned first, then current → mirror → lore, richer records first",
+          [e["name"] for e in ent_sorted] == ["고정된 조연", "톰 리들", "드레이코", "해그리드", "지팡이 장수", "양말 요정"],
+          str([e["name"] for e in ent_sorted]))
+    imp_first = jsjson("__StoryWeb.sortEntitiesForSheet(["
+                       "{id:1, name:'일반', category:'current', facts:['a','b','c'], attitude:'x'},"
+                       "{id:2, name:'중요표시', category:'lore', important:true}])")[0]["name"]
+    check("sortEntitiesForSheet: important:true also sorts to top", imp_first == "중요표시", str(imp_first))
+
+    # (3) 정적 검사: 표시는 정렬된 복사본, 프롬프트 조립(buildContext)은 그대로
+    m_ent_fn = _block(app_src, "function memEntitiesHtml()", "function memEventsHtml()")
+    check("memEntitiesHtml displays sortEntitiesForSheet(list)", "sortEntitiesForSheet(all)" in m_ent_fn)
+    check("memEntitiesHtml has ⭐/☆ pin toggle (data-mem-act=toggle-pin-entity, aria-pressed)",
+          'data-mem-act="toggle-pin-entity"' in m_ent_fn and "(pinned ? '⭐' : '☆')" in m_ent_fn
+          and 'aria-pressed="' in m_ent_fn)
+    m_ev_fn = _block(app_src, "function memEventsHtml()", "function memForeshadowingHtml()")
+    check("memEventsHtml displays sortEventsForSheet(state.memory.events || [])",
+          "sortEventsForSheet(state.memory.events || [])" in m_ev_fn)
+    m_ctx_fn = _block(app_src, "function buildContext(targetMsg)", "/* ---------------- 전송 · 스트리밍")
+    check("buildContext prompt assembly untouched (no sheet sort functions used)",
+          bool(m_ctx_fn) and "sortEventsForSheet" not in m_ctx_fn and "sortEntitiesForSheet" not in m_ctx_fn)
+    check("css has .pin-btn states and pinned card accent",
+          ".pin-btn {" in css and ".pin-btn.pinned { color: var(--warn); }" in css
+          and ".mem-card.pinned { border-color: var(--warn-line); }" in css)
+
+    # (4) 기능 테스트 (가짜 IndexedDB 컨텍스트): 탭 HTML 순서 · state 순서 보존 · 고정 토글 저장
+    fctx.eval("__StoryWeb.state.memory.events = ["
+              "{id:101, importance:'보통', turnNum:50, title:'보통 최신'},"
+              "{id:102, importance:'높음', turnNum:10, title:'중요 과거'},"
+              "{id:103, importance:'높음', turnNum:30, title:'중요 최근'},"
+              "{id:104, importance:'보통', turnNum:5, title:'보통 과거'}];")
+    ev_html = fjs("__StoryWeb.memEventsHtml()")
+    ev_order = re.findall(r'data-event-id="(\d+)"', ev_html)
+    check("memEventsHtml renders 높음 events on top (newest first), then 보통",
+          ev_order == ["103", "102", "101", "104"], str(ev_order))
+    check("memEventsHtml leaves state.memory.events order untouched",
+          fjs("__StoryWeb.state.memory.events.map(function(e){return e.id;}).join(',')") == "101,102,103,104")
+
+    fctx.eval("__StoryWeb.state.memory.entities = ["
+              "{id:201, name:'조연', category:'current', facts:[], attitude:'', traits:''},"
+              "{id:202, name:'주연', category:'current', facts:['a','b'], attitude:'경계', traits:'거만'},"
+              "{id:203, name:'고정 조연', category:'lore', facts:[], attitude:'', traits:'', pinned:1}];")
+    ent_html = fjs("__StoryWeb.memEntitiesHtml()")
+    ent_order = re.findall(r'data-entity-id="(\d+)"', ent_html)
+    check("memEntitiesHtml renders pinned entity first, then richer current entities",
+          ent_order == ["203", "202", "201"], str(ent_order))
+    check("memEntitiesHtml shows ⭐ for pinned, ☆ for unpinned, pinned card marked",
+          'data-mem-act="toggle-pin-entity"' in ent_html and "⭐</button>" in ent_html and "☆</button>" in ent_html
+          and 'class="mem-card pinned" data-entity-id="203"' in ent_html and 'aria-pressed="true"' in ent_html)
+
+    sid_mem = fjs("__StoryWeb.state.activeScenarioId")
+    pin_eid = js_async(fctx, "__StoryWeb.dbAdd('entities', {scenarioId: " + str(sid_mem) + ", name:'핀 대상 인물', "
+                            "category:'lore', facts:[], attitude:'', traits:'', firstTurn:1, active:1})")
+    js_async(fctx, "__StoryWeb.loadMemory()")
+    fctx.eval("globalThis.__pinEvt = { target: { closest: function(sel){ return sel === '[data-mem-act]' ? { "
+              "getAttribute: function(k){ return k === 'data-mem-act' ? 'toggle-pin-entity' : null; }, "
+              "closest: function(s2){ return s2 === '[data-entity-id]' ? { getAttribute: function(){ return '" + str(pin_eid) + "'; } } : null; } } : null; } } };")
+    js_async(fctx, "__StoryWeb.onMemoryClick(__pinEvt)")
+    pinned_row = js_async(fctx, "__StoryWeb.dbGet('entities', " + str(pin_eid) + ").then(function(e){ return {pinned: e.pinned, important: e.important}; })")
+    check("toggle-pin-entity persists pinned:1 & important:1 to IndexedDB",
+          pinned_row == {"pinned": 1, "important": 1}, str(pinned_row))
+    check("pinned entity sorts to top of the entities tab after toggle",
+          fj("__StoryWeb.sortEntitiesForSheet(__StoryWeb.state.memory.entities)")[0]["id"] == pin_eid)
+    js_async(fctx, "__StoryWeb.onMemoryClick(__pinEvt)")
+    unpinned_row = js_async(fctx, "__StoryWeb.dbGet('entities', " + str(pin_eid) + ").then(function(e){ return {pinned: e.pinned, important: e.important}; })")
+    check("toggle-pin-entity again clears pinned & important",
+          unpinned_row == {"pinned": 0, "important": 0}, str(unpinned_row))
 
     # ------------------------------------------------------------------
     print("\n============================================")

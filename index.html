@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ko" data-theme="dark">
+<html lang="ko" data-theme="dark" data-font="medium">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="icon" type="image/png" href="icons/icon-192.png">
   <title>스토리 스튜디오</title>
-  <link rel="stylesheet" href="style.css?v=8">
+  <link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 <div id="app">
@@ -24,7 +24,7 @@
   <!-- 초슬림 1행 헤더: 설정 · 이야기 목록 · 모델 전환기 · 테마 · 기억 -->
   <header id="topbar">
     <button id="btnSettings" class="icon-btn" type="button" aria-label="설정" title="설정">☰</button>
-    <button id="btnStories" class="icon-btn story-btn" type="button" aria-label="이야기 목록" title="이야기 목록">📖</button>
+    <button id="btnStories" class="icon-btn story-btn" type="button" aria-label="이야기 목록" title="이야기 목록"><svg class="story-icon" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M12 6.5C10.4 5.4 8.4 4.9 6 4.9 5.1 4.9 4.2 5 3.4 5.2V17.8C4.2 17.6 5.1 17.5 6 17.5 8.4 17.5 10.4 18 12 19.1"/><path d="M12 6.5C13.6 5.4 15.6 4.9 18 4.9 18.9 4.9 19.8 5 20.6 5.2V17.8C19.8 17.6 18.9 17.5 18 17.5 15.6 17.5 13.6 18 12 19.1"/><path d="M12 6.5V19.1"/></svg></button>
     <div class="model-wrap">
       <select id="modelSelect" aria-label="모델 전환" title="모델 전환"></select>
     </div>
@@ -70,7 +70,7 @@
     <p class="welcome-sub">실시간 스트리밍 · 오픈라우터 직결 · 내 브라우저에만 저장</p>
     <button id="btnLoadPreset" class="big-btn primary" type="button">📚 해리포터 65턴 프리셋으로 시작</button>
     <button id="btnNewStory" class="big-btn" type="button">🆕 새 이야기 시작</button>
-    <p class="welcome-note">오픈라우터 API 키·대화·기억은 전부 이 기기 브라우저(IndexedDB)에만 저장되고, 서버나 GitHub에는 올라가지 않아요.<br>키는 설정(☰)에서 한 번만 넣어 두면 돼요.<br>이야기는 여러 개 만들어 📖 버튼으로 오갈 수 있어요.</p>
+    <p class="welcome-note">오픈라우터 API 키·대화·기억은 전부 이 기기 브라우저(IndexedDB)에만 저장되고, 서버나 GitHub에는 올라가지 않아요.<br>키는 설정(☰)에서 한 번만 넣어 두면 돼요.<br>이야기는 여러 개 만들어 헤더의 책 아이콘 버튼으로 오갈 수 있어요.</p>
   </div>
 </div>
 
@@ -95,6 +95,18 @@
           <a class="link" href="https://openrouter.ai/keys" target="_blank" rel="noopener">키 발급받기 ↗</a>
         </div>
         <p class="hint">키는 이 브라우저(IndexedDB)에만 저장되고 내보내기 파일에도 넣지 않아요.</p>
+      </div>
+    </details>
+
+    <details open>
+      <summary>🔤 표시 · 글자 크기</summary>
+      <div class="sec-body">
+        <div id="fontSizeGroup" class="seg-group" role="group" aria-label="글자 크기">
+          <button class="seg-btn" type="button" data-font-size="small" aria-pressed="false">작게</button>
+          <button class="seg-btn active" type="button" data-font-size="medium" aria-pressed="true">보통</button>
+          <button class="seg-btn" type="button" data-font-size="large" aria-pressed="false">크게</button>
+        </div>
+        <p class="hint">이야기 본문과 내 말풍선의 글자 크기를 바꿔요. 보통이 지금 크기이고, 작게·크게는 2px씩 달라요.</p>
       </div>
     </details>
 
@@ -177,10 +189,10 @@
     <div class="reload-section">
       <button id="btnForceReload" class="btn" type="button">🔄 최신 버전 새로고침</button>
       <p class="hint reload-hint">업데이트가 있을 때 눌러 주세요. 홈 화면 아이콘을 지우지 않아도 서버의 최신 버전을 다시 불러오고, 대화·기억·API 키는 그대로 남아 있어요.</p>
-      <p id="appVersion" class="hint version-caption">버전 v1.2.1</p>
+      <p id="appVersion" class="hint version-caption">버전 v1.3.0</p>
     </div>
 
-    <p class="hint app-info">스토리 스튜디오 v1.2 · 정적 GitHub Pages · 외부 CDN 없음<br>API 키·대화·기억은 이 브라우저의 IndexedDB에만 저장됩니다.</p>
+    <p class="hint app-info">스토리 스튜디오 v1.3 · 정적 GitHub Pages · 외부 CDN 없음<br>API 키·대화·기억은 이 브라우저의 IndexedDB에만 저장됩니다.</p>
   </div>
 </section>
 
@@ -268,6 +280,6 @@
 
 <div id="toastWrap" aria-live="polite"></div>
 
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>

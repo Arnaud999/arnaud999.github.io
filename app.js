@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.2.1';
+var APP_VERSION = '1.3.0';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -70,7 +70,8 @@ var DEFAULT_SETTINGS = {
   historyWindow: 32,
   lengthGuideOn: true,
   lengthGuideText: DEFAULT_LENGTH_GUIDE,
-  theme: 'dark'
+  theme: 'dark',
+  fontSize: 'medium'
 };
 
 var SUMMARIZER_PROMPT = `너는 오픈월드 시뮬레이터의 '기억 관리자'다. 아래 대화와 현재 세계 상태, 기존 인물/떡밥/요약을 읽고, 앞으로의 서술에 계속 쓰일 기억을 JSON 객체 하나로만 출력하라. 설명 문장이나 코드 펜스 없이 JSON 객체만 출력한다.
@@ -751,7 +752,7 @@ var DOM_IDS = [
   'welcome', 'btnLoadPreset', 'btnNewStory',
   'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
   'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
-  'setLengthGuideOn', 'lengthGuideField', 'setLengthGuideText',
+  'setLengthGuideOn', 'lengthGuideField', 'setLengthGuideText', 'fontSizeGroup',
   'scnTitle', 'scnSubtitle', 'scnSystemPrompt', 'scnPersonaName', 'scnPersonaText', 'scnCoreRules', 'scnGenerationHints',
   'btnSaveScenario', 'btnResetCoreRules', 'btnExport', 'fileImport', 'btnLoadPreset2', 'btnNewStory2',
   'btnForceReload', 'appVersion',
@@ -1074,6 +1075,31 @@ function toggleTheme() {
   setSetting('theme', next);
 }
 
+/* ---------------- 글자 크기 설정 ---------------- */
+
+function normalizeFontSize(size) {
+  return (size === 'small' || size === 'large') ? size : 'medium';
+}
+
+function applyFontSize(size) {
+  var s = normalizeFontSize(size);
+  if (typeof document !== 'undefined' && document.documentElement) {
+    document.documentElement.setAttribute('data-font', s);
+  }
+  return s;
+}
+
+function updateFontSizeButtons() {
+  if (!dom.fontSizeGroup) return;
+  var cur = normalizeFontSize(state.settings.fontSize);
+  var btns = dom.fontSizeGroup.querySelectorAll('[data-font-size]');
+  for (var i = 0; i < btns.length; i++) {
+    var on = btns[i].getAttribute('data-font-size') === cur;
+    btns[i].classList.toggle('active', on);
+    btns[i].setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+}
+
 function renderModelSelect() {
   if (!dom.modelSelect) return;
   var cur = state.settings.model || MODELS[0].id;
@@ -1091,6 +1117,34 @@ function renderModelSelect() {
 }
 
 /* ---------------- 메시지 렌더 ---------------- */
+
+/* 상세 영수증 한 줄: T.턴 · 모델 · 입력/출력 토큰 · 비용($ 6자리 + 약 원화) */
+function formatApproxKrw(costUsd) {
+  var krw = Number(costUsd) * 1350;
+  return krw < 1 ? krw.toFixed(1) : Math.round(krw).toLocaleString();
+}
+
+function buildMetaParts(m) {
+  var parts = [];
+  if (!m || m.role === 'user' || m.kind === 'status') return parts;
+  if (m.turnNum > 0) parts.push('T.' + m.turnNum);
+  if (m.model) parts.push(modelLabel(m.model));
+  var av = activeVariant(m);
+  if (av) {
+    var pTok = (av.promptTokens != null && isFinite(Number(av.promptTokens))) ? Number(av.promptTokens) : null;
+    var cTok = (av.completionTokens != null && isFinite(Number(av.completionTokens))) ? Number(av.completionTokens) : null;
+    if (pTok != null && cTok != null) {
+      parts.push('입력 ' + pTok.toLocaleString() + ' · 출력 ' + cTok.toLocaleString());
+    } else if (cTok != null) {
+      parts.push('출력 ' + cTok.toLocaleString() + ' tok');
+    }
+    var usd = (av.costUsd != null) ? Number(av.costUsd) : NaN;
+    if (isFinite(usd)) {
+      parts.push('$' + usd.toFixed(6) + ' (약 ' + formatApproxKrw(usd) + '원)');
+    }
+  }
+  return parts;
+}
 
 function buildActionsHtml(m, lastRegenId) {
   var parts = [];
@@ -1143,11 +1197,7 @@ function buildMessageHtml(m, lastRegenId) {
     }
   }
 
-  var metaParts = [];
-  if (!isUser && !isStatus && m.model) metaParts.push(modelLabel(m.model));
-  var av = activeVariant(m);
-  if (av && av.completionTokens) metaParts.push(av.completionTokens + ' tok');
-  if (av && av.costUsd != null) metaParts.push('$' + Number(av.costUsd).toFixed(4));
+  var metaParts = buildMetaParts(m);
 
   html += '<div class="msg-foot"><span class="msg-meta">' + esc(metaParts.join(' · ')) + '</span>';
   if (!isStatus) {
@@ -1371,6 +1421,7 @@ function fillSettingsForm() {
   dom.setLengthGuideOn.checked = state.settings.lengthGuideOn !== false;
   dom.setLengthGuideText.value = state.settings.lengthGuideText || DEFAULT_LENGTH_GUIDE;
   dom.lengthGuideField.style.opacity = dom.setLengthGuideOn.checked ? '' : '0.55';
+  updateFontSizeButtons();
 
   var sc = state.scenario || {};
   dom.scnTitle.value = sc.title || '';
@@ -2406,6 +2457,65 @@ async function applySummaryResult(parsed, ctx) {
 
 /* ---------------- 기억 시트 (6탭) ---------------- */
 
+/* 기억 시트 표시용 정렬 (프롬프트 조립·buildContext 순서는 건드리지 않는다) */
+
+function isEntityPinned(e) {
+  return !!(e && (e.pinned || e.important));
+}
+
+function entityRichness(e) {
+  if (!e) return 0;
+  var facts = Array.isArray(e.facts) ? e.facts.filter(function (f) { return String(f == null ? '' : f).trim(); }).length : 0;
+  var score = facts;
+  if (String(e.attitude || '').trim()) score += 2;
+  if (String(e.traits || '').trim()) score += 1;
+  return score;
+}
+
+function entityCategoryRank(cat) {
+  if (cat === 'current') return 0;
+  if (cat === 'mirror') return 1;
+  if (cat === 'lore') return 2;
+  return 3;
+}
+
+// 고정(⭐)한 인물 → 현재 시점(current) → 거울(mirror) → 세계관(lore) → 그 외
+// 같은 분류 안에서는 사실·관계성·특징이 풍부한 카드, 그 다음 빠른 첫 등장, id 순
+function sortEntitiesForSheet(list) {
+  return (list || []).slice().sort(function (a, b) {
+    var pa = isEntityPinned(a) ? 0 : 1;
+    var pb = isEntityPinned(b) ? 0 : 1;
+    if (pa !== pb) return pa - pb;
+    var ca = entityCategoryRank(a.category || 'current');
+    var cb = entityCategoryRank(b.category || 'current');
+    if (ca !== cb) return ca - cb;
+    var ra = entityRichness(a), rb = entityRichness(b);
+    if (ra !== rb) return rb - ra;
+    var fa = (a.firstTurn && a.firstTurn > 0) ? a.firstTurn : 1e9;
+    var fb = (b.firstTurn && b.firstTurn > 0) ? b.firstTurn : 1e9;
+    if (fa !== fb) return fa - fb;
+    return (a.id || 0) - (b.id || 0);
+  });
+}
+
+function eventImportanceRank(imp) {
+  var v = String(imp == null ? '' : imp).trim();
+  if (v === '높음') return 0;
+  if (v === '보통') return 1;
+  return 2;
+}
+
+// 사건 탭: 중요도 '높음' → '보통' → 그 외, 같은 중요도면 최근 턴(내림차순) → 최근 id
+function sortEventsForSheet(list) {
+  return (list || []).slice().sort(function (a, b) {
+    var ra = eventImportanceRank(a.importance), rb = eventImportanceRank(b.importance);
+    if (ra !== rb) return ra - rb;
+    var ta = a.turnNum || 0, tb = b.turnNum || 0;
+    if (ta !== tb) return tb - ta;
+    return (b.id || 0) - (a.id || 0);
+  });
+}
+
 function memWorldHtml() {
   var w = (state.scenario && state.scenario.world) || {};
   var html = '<p class="hint mem-tip">현재 세계 상태입니다. 서술은 이 값을 기준으로 이어져요. 직접 고치고 저장할 수 있어요.</p>';
@@ -2423,14 +2533,22 @@ function memWorldHtml() {
 }
 
 function memEntitiesHtml() {
-  var list = state.memory.entities || [];
-  var html = '<p class="hint mem-tip">인물 카드는 이름이 나올 때와 키워드가 겹칠 때 프롬프트로 자동 소환돼요.</p>';
+  var all = state.memory.entities || [];
+  var list = sortEntitiesForSheet(all);
+  var pinnedCount = list.filter(isEntityPinned).length;
+  var html = '<p class="hint mem-tip">인물 카드는 이름이 나올 때와 키워드가 겹칠 때 프롬프트로 자동 소환돼요. 카드 오른쪽 ☆를 누르면 ⭐ 중요 인물로 맨 위에 고정돼요.' +
+    (pinnedCount ? (' 현재 고정 ' + pinnedCount + '명.') : '') + '</p>';
   if (!list.length) html += '<p class="empty">아직 기록된 인물이 없어요.</p>';
   list.forEach(function (e) {
     var cat = e.category || 'current';
-    html += '<div class="mem-card" data-entity-id="' + e.id + '">';
+    var pinned = isEntityPinned(e);
+    html += '<div class="mem-card' + (pinned ? ' pinned' : '') + '" data-entity-id="' + e.id + '">';
     html += '<div class="mem-card-head"><span class="badge cat-' + esc(cat) + '">' + esc(catLabel(cat)) + '</span>' +
-      '<b class="mem-name">' + esc(e.name || '') + '</b><span class="badge">첫 등장 T.' + (e.firstTurn || 0) + '</span></div>';
+      '<b class="mem-name">' + esc(e.name || '') + '</b><span class="badge">첫 등장 T.' + (e.firstTurn || 0) + '</span>' +
+      (pinned ? '<span class="badge high">중요</span>' : '') +
+      '<button class="pin-btn' + (pinned ? ' pinned' : '') + '" type="button" data-mem-act="toggle-pin-entity" aria-label="' +
+      (pinned ? '중요 인물 고정 해제' : '중요 인물로 맨 위에 고정') + '" aria-pressed="' + (pinned ? 'true' : 'false') + '" title="' +
+      (pinned ? '고정 해제' : '맨 위에 고정') + '">' + (pinned ? '⭐' : '☆') + '</button></div>';
     html += '<label class="field"><span>이름</span><input type="text" data-ent="name" value="' + esc(e.name || '') + '"></label>';
     html += '<label class="field"><span>분류</span><select data-ent="category">' +
       '<option value="current"' + (cat === 'current' ? ' selected' : '') + '>현재 시점</option>' +
@@ -2450,8 +2568,8 @@ function memEntitiesHtml() {
 }
 
 function memEventsHtml() {
-  var list = state.memory.events || [];
-  var html = '<p class="hint mem-tip">사건·타임라인 기록입니다. 지금 장면의 키워드와 겹치는 과거 사건이 자동으로 다시 소환돼요.</p>';
+  var list = sortEventsForSheet(state.memory.events || []);
+  var html = '<p class="hint mem-tip">사건·타임라인 기록입니다. 중요도 <b>높음</b> 사건이 맨 위에, 같은 중요도에서는 최근 턴 순으로 보여요. 지금 장면의 키워드와 겹치는 과거 사건이 프롬프트로 다시 소환돼요.</p>';
   if (!list.length) html += '<p class="empty">아직 기록된 사건이 없어요.</p>';
   list.forEach(function (ev) {
     var imp = ev.importance || '보통';
@@ -2619,6 +2737,23 @@ async function onMemoryClick(e) {
       state.scenario.updatedAt = ts;
       await dbPut('scenarios', state.scenario);
       showToast('유저 노트를 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'toggle-pin-entity') {
+      var pcard = btn.closest('[data-entity-id]');
+      var peid = parseInt(pcard ? pcard.getAttribute('data-entity-id') : '', 10);
+      var pent = null;
+      for (var p = 0; p < state.memory.entities.length; p++) if (state.memory.entities[p].id === peid) pent = state.memory.entities[p];
+      if (!pent) return;
+      var nextPinned = !isEntityPinned(pent);
+      pent.pinned = nextPinned ? 1 : 0;
+      pent.important = nextPinned ? 1 : 0;
+      pent.updatedAt = ts;
+      await dbPut('entities', pent);
+      await loadMemory();
+      renderMemoryTab();
+      showToast(nextPinned ? '⭐ 중요 인물로 맨 위에 고정했어요.' : '고정을 풀었어요.', 'ok', 1500);
       return;
     }
 
@@ -3552,6 +3687,16 @@ function bindGlobalEvents() {
   dom.setLengthGuideText.addEventListener('change', function () {
     setSetting('lengthGuideText', dom.setLengthGuideText.value.trim());
   });
+  if (dom.fontSizeGroup) {
+    dom.fontSizeGroup.addEventListener('click', function (ev) {
+      var btn = ev.target && ev.target.closest ? ev.target.closest('[data-font-size]') : null;
+      if (!btn || !dom.fontSizeGroup.contains(btn)) return;
+      var val = normalizeFontSize(btn.getAttribute('data-font-size'));
+      applyFontSize(val);
+      setSetting('fontSize', val);
+      updateFontSizeButtons();
+    });
+  }
 
   dom.btnSaveScenario.addEventListener('click', saveScenarioEdits);
   dom.btnResetCoreRules.addEventListener('click', function () {
@@ -3639,6 +3784,8 @@ async function initApp() {
 
   await loadSettings();
   applyTheme(state.settings.theme || 'dark');
+  applyFontSize(state.settings.fontSize);
+  updateFontSizeButtons();
   await loadScenarioList();
   var ids = state.scenarios.map(function (s) { return s.id; });
   var pick = chooseActiveScenarioId(state.settings[ACTIVE_SCENARIO_KEY], ids);
@@ -3686,6 +3833,18 @@ if (typeof globalThis !== 'undefined') {
     validCategory: validCategory,
     catLabel: catLabel,
     modelLabel: modelLabel,
+    normalizeFontSize: normalizeFontSize,
+    applyFontSize: applyFontSize,
+    updateFontSizeButtons: updateFontSizeButtons,
+    formatApproxKrw: formatApproxKrw,
+    buildMetaParts: buildMetaParts,
+    isEntityPinned: isEntityPinned,
+    entityRichness: entityRichness,
+    sortEntitiesForSheet: sortEntitiesForSheet,
+    sortEventsForSheet: sortEventsForSheet,
+    memEntitiesHtml: memEntitiesHtml,
+    memEventsHtml: memEventsHtml,
+    onMemoryClick: onMemoryClick,
     reasoningEffortFor: reasoningEffortFor,
     buildPayload: buildPayload,
     LEGACY_SCENARIO_ID: LEGACY_SCENARIO_ID,

@@ -10,6 +10,11 @@
   --story-lh: 1.9;
 }
 
+/* 글자 크기 설정 (작게 / 보통 / 크게) — 보통(medium)은 기존 크기 그대로 */
+html[data-font="small"] { --story-size: 14.5px; }
+html[data-font="medium"] { --story-size: 16.5px; }
+html[data-font="large"] { --story-size: 18.5px; }
+
 html[data-theme="dark"] {
   --bg: #141518;
   --bg-soft: #191b20;
@@ -155,6 +160,7 @@ button { cursor: pointer; }
 
 .mem-btn { position: relative; font-size: 17px; }
 .mem-btn .mem-icon { color: currentColor; }
+.story-btn .story-icon { color: currentColor; }
 
 .mem-dot {
   position: absolute;
@@ -298,7 +304,7 @@ em.action {
   border-radius: 16px 16px 6px 16px;
   padding: 9px 13px;
   font-family: var(--font-story);
-  font-size: 15.5px;
+  font-size: calc(var(--story-size) - 1px);
   line-height: 1.68;
   color: var(--text);
   word-break: keep-all;
@@ -335,11 +341,13 @@ em.action {
   flex: 1 1 auto;
   min-width: 0;
   font-size: 10.5px;
+  line-height: 1.5;
   color: var(--dim);
   letter-spacing: 0.01em;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  /* 영수증(턴·모델·토큰·비용)이 길어도 모바일에서 넘치지 않고 줄바꿈되게 한다 */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
 }
 
 .dots {
@@ -806,6 +814,34 @@ textarea { resize: vertical; line-height: 1.55; }
 }
 .check-field span { flex: 1 1 auto; }
 
+/* 글자 크기 3단 선택 (작게 · 보통 · 크게) */
+.seg-group {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin: 10px 0 2px;
+}
+.seg-btn {
+  min-height: 38px;
+  padding: 8px 10px;
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  text-align: center;
+}
+.seg-btn[data-font-size="small"] { font-size: 12px; }
+.seg-btn[data-font-size="medium"] { font-size: 13.5px; }
+.seg-btn[data-font-size="large"] { font-size: 15px; }
+.seg-btn.active {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.seg-btn:active { opacity: 0.8; }
+
 .key-row { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
 
 .hint {
@@ -954,6 +990,26 @@ textarea { resize: vertical; line-height: 1.55; }
 .badge.cat-lore { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .badge.high { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
 .badge.resolved { color: var(--ok); background: transparent; border-color: var(--line); }
+
+/* 기억 시트: 인물 중요 고정(⭐/☆) 버튼 + 고정 카드 테두리 */
+.pin-btn {
+  margin-left: auto;
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 28px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+  color: var(--dim);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 8px;
+}
+.pin-btn:active { background: var(--surface-2); }
+.pin-btn.pinned { color: var(--warn); }
+.mem-card.pinned { border-color: var(--warn-line); }
 
 .mem-card .field { margin: 6px 0; }
 .mem-card .field-grid { gap: 0 10px; }
@@ -1239,7 +1295,10 @@ textarea { resize: vertical; line-height: 1.55; }
 
 @media (min-width: 700px) {
   #story { padding: 20px 28px 26px; }
-  :root { --story-size: 17px; }
+  /* 넓은 화면에서는 보통 = 17px (기존 크기 그대로), ±2px */
+  html[data-font="small"] { --story-size: 15px; }
+  html[data-font="medium"] { --story-size: 17px; }
+  html[data-font="large"] { --story-size: 19px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
