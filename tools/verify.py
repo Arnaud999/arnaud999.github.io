@@ -585,8 +585,10 @@ def main():
         "ver-next",
         "save-edit",
         "save-edit-regen",
-        "edit-prev-user",
         "precedingUserMsgId",
+        "regenModal",
+        "onRegenSubmit",
+        "이번 재생성 방향 지시",
         "regen",
         "delete",
         "AbortController",
@@ -626,11 +628,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=13", bool(re.search(r'href="style\.css\?v=13"', html)))
+    check("cache buster style.css?v=14", bool(re.search(r'href="style\.css\?v=14"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=15", bool(re.search(r'src="app\.js\?v=15"', html)))
+    check("cache buster app.js?v=16", bool(re.search(r'src="app\.js\?v=16"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -1211,7 +1213,7 @@ def main():
     m_ev_fn = _block(app_src, "function memEventsHtml()", "function memForeshadowingHtml()")
     check("memEventsHtml displays sortEventsForSheet(state.memory.events || [])",
           "sortEventsForSheet(state.memory.events || [])" in m_ev_fn)
-    m_ctx_fn = _block(app_src, "function buildContext(targetMsg)", "/* ---------------- 전송 · 스트리밍")
+    m_ctx_fn = _block(app_src, "function buildContext(targetMsg, opts)", "/* ---------------- 전송 · 스트리밍")
     check("buildContext prompt assembly untouched (no sheet sort functions used)",
           bool(m_ctx_fn) and "sortEventsForSheet" not in m_ctx_fn and "sortEntitiesForSheet" not in m_ctx_fn)
     check("css has .pin-btn states and pinned card accent",
@@ -1673,165 +1675,232 @@ def main():
           any(s == "user:넓게 쓴 메시지입니다" for s in sent_msgs), str(sent_msgs[:4]))
 
     # ------------------------------------------------------------------
-    section("19. v1.3.5 — 내 대화 수정 후 새 답변 생성 (edit-prev-user · save-edit-regen)")
+    section("19. v1.3.5 — 🔄 재생성 모달 (내 말 수정 + 이번 방향 지시 + 새 답변)")
 
-    # (1) 정적 검사: 버튼 · 헬퍼 · 액션 핸들러 · 가드
-    check("v1.3.5: buildActionsHtml renders ✏️ 내 말 고쳐 다시 (edit-prev-user) right after regen when a preceding user exists",
-          'data-act="edit-prev-user" data-id="\' + prevUserId + \'">✏️ 내 말 고쳐 다시</button>' in app_src
-          and "var prevUserId = precedingUserMsgId(lastRegenId);" in app_src)
-    check("v1.3.5: edit box renders 저장 후 새 답변 (save-edit-regen) only for the user message just before lastRegenId",
-          'data-act="save-edit-regen" data-id="\' + m.id + \'">저장 후 새 답변</button>' in app_src
-          and "var canSaveAndRegen = isUser && m.id === prevUserIdForRegen;" in app_src)
-    m_serg = _block(app_src, "async function saveEditAndRegenerate(id)", "/* 내 메시지 편집 상자를")
-    check("v1.3.5: saveEditAndRegenerate guards busy/streaming · summarizing · target user · empty text · ensureApiKey",
-          all(t in m_serg for t in ["state.busy || state.streaming", "state.summarizing",
-                                    "precedingUserMsgId(lastRegenId) !== id", "ta.value", "ensureApiKey()",
-                                    "await saveEdit(id)", "await regenerateMessage(lastRegenId)"]), m_serg[:400])
-    check("v1.3.5: ensureApiKey() runs before saveEdit so edit mode stays open when the key is missing",
-          m_serg.find("ensureApiKey()") != -1 and m_serg.find("ensureApiKey()") < m_serg.find("await saveEdit(id)"))
-    m_sedit = _block(app_src, "async function saveEdit(id)", "/* 내 메시지를 저장한 뒤")
-    check("v1.3.5: saveEdit returns true/false for the save-then-regenerate flow",
-          "return false;" in m_sedit and "return true;" in m_sedit)
-    m_start = _block(app_src, "function startEditMessage(id)", "async function switchVariant")
-    check("v1.3.5: startEditMessage sets editingId/openActionsId, renders, scrolls smoothly into view, focuses textarea",
-          "state.editingId = id;" in m_start and "state.openActionsId = id;" in m_start
-          and "renderMessages();" in m_start
-          and "article.scrollIntoView({ behavior: 'smooth', block: 'center' })" in m_start
-          and "ta.focus({ preventScroll: true })" in m_start)
-    check("v1.3.5: onMessagesClick dispatches edit-prev-user → startEditMessage, save-edit-regen → saveEditAndRegenerate",
-          "act === 'edit-prev-user'" in app_src and "startEditMessage(id);" in app_src
-          and "act === 'save-edit-regen'" in app_src and "saveEditAndRegenerate(id);" in app_src)
-    check("v1.3.5: .edit-actions wraps on narrow screens",
-          "flex-wrap: wrap;" in _block(css, ".edit-actions {", "}"))
+    # (1) HTML: #regenModal 구조 · 헤더/본문/푸터 요소 · 배치 순서
+    check("v1.3.5: html has #regenModal > #regenSheet dialog (aria-modal, aria-label 재생성)",
+          'id="regenModal"' in html and 'id="regenSheet"' in html
+          and 'role="dialog" aria-modal="true" aria-label="재생성"' in html)
+    check("v1.3.5: regen modal header is 재생성 + ✕ #btnRegenClose",
+          "<h2>재생성</h2>" in html and 'id="btnRegenClose"' in html
+          and html.find("<h2>재생성</h2>") < html.find('id="btnRegenClose"'))
+    check("v1.3.5: regen modal body has #regenUserInput textarea, thin divider, #regenDirectionInput rows=2 + placeholder",
+          '<textarea id="regenUserInput"' in html
+          and 'class="regen-divider"' in html
+          and '<textarea id="regenDirectionInput" rows="2"' in html
+          and 'placeholder="원하는 방향이 있으면 적어 주세요"' in html)
+    check("v1.3.5: regen modal textarea order: user input → divider → direction input",
+          html.find('id="regenUserInput"') < html.find('class="regen-divider"') < html.find('id="regenDirectionInput"'))
+    check("v1.3.5: regen modal footer has primary 재생성 (#btnRegenSubmit) and compact * (#btnRegenAction)",
+          'id="btnRegenSubmit"' in html and ">재생성</button>" in html
+          and 'id="btnRegenAction"' in html and ">*</button>" in html
+          and 'class="btn primary regen-submit"' in html)
+    check("v1.3.5: regen modal markup sits after expandModal and before welcome",
+          html.find('id="expandModal"') < html.find('id="regenModal"') < html.find('id="welcome"'))
+    regen_ids = re.findall(r"'([A-Za-z0-9_]+)'", re.findall(r"var DOM_IDS = \[(.*?)\];", app_src, re.S)[0])
+    check("v1.3.5: DOM_IDS includes regen modal ids",
+          all(i in regen_ids for i in ["regenModal", "regenSheet", "regenUserInput", "regenDirectionInput",
+                                        "btnRegenClose", "btnRegenSubmit", "btnRegenAction"])
+          and all(('id="' + i + '"') in html for i in ["regenModal", "regenSheet", "regenUserInput", "regenDirectionInput",
+                                                       "btnRegenClose", "btnRegenSubmit", "btnRegenAction"]))
 
-    # (2) 순수 함수: precedingUserMsgId — status/intro 건너뛰고 직전 user id, 없으면 null
-    fctx.eval(
-        "__StoryWeb.state.messages = ["
-        "{id:901, role:'user', kind:'chat', content:'첫 말', variants:[{content:'첫 말'}], activeVariant:0},"
-        "{id:902, role:'assistant', kind:'chat', content:'첫 답변', variants:[{content:'첫 답변'}], activeVariant:0},"
-        "{id:903, role:'user', kind:'status', content:'/상태', variants:[{content:'/상태'}], activeVariant:0},"
-        "{id:904, role:'assistant', kind:'status', content:'상태', variants:[{content:'상태'}], activeVariant:0},"
-        "{id:905, role:'user', kind:'chat', content:'고칠 내 말', variants:[{content:'고칠 내 말'}], activeVariant:0},"
-        "{id:906, role:'assistant', kind:'chat', content:'최신 답변', variants:[{content:'최신 답변'}], activeVariant:0}"
-        "];"
-    )
-    check("v1.3.5: lastRegenerableId → 906", fjs("__StoryWeb.lastRegenerableId()") == 906)
-    check("v1.3.5: precedingUserMsgId(906) skips status messages → 905",
-          fjs("__StoryWeb.precedingUserMsgId(906)") == 905)
-    check("v1.3.5: precedingUserMsgId(902) → 901", fjs("__StoryWeb.precedingUserMsgId(902)") == 901)
-    check("v1.3.5: precedingUserMsgId → null for missing/unknown regen id",
-          fjs("__StoryWeb.precedingUserMsgId(999)") is None
-          and fjs("__StoryWeb.precedingUserMsgId(null)") is None)
-    fctx.eval("__StoryWeb.state.messages = ["
-              "{id:910, role:'assistant', kind:'intro', content:'도입', variants:[{content:'도입'}], activeVariant:0},"
-              "{id:911, role:'assistant', kind:'chat', content:'답변', variants:[{content:'답변'}], activeVariant:0}];")
-    check("v1.3.5: precedingUserMsgId skips intro and returns null when no user message sits right before",
-          fjs("__StoryWeb.precedingUserMsgId(911)") is None)
+    # (2) CSS: 고정 오버레이 · 16px 입력 · 구분선 · 푸터 · 스크롤 잠금
+    m_regen_css = re.search(r"#regenModal\s*\{([^}]*)\}", css, re.S)
+    regen_css = m_regen_css.group(1) if m_regen_css else ""
+    check("v1.3.5: #regenModal is fixed inset 0 z-index 85 overlay with hidden rule",
+          "position: fixed;" in regen_css and "inset: 0;" in regen_css and "z-index: 85;" in regen_css
+          and "#regenModal[hidden] { display: none; }" in css, regen_css[:200])
+    m_regen_input_css = re.search(r"#regenUserInput,\s*#regenDirectionInput\s*\{([^}]*)\}", css, re.S)
+    rgi_css = m_regen_input_css.group(1) if m_regen_input_css else ""
+    check("v1.3.5: #regenUserInput & #regenDirectionInput font-size 16px (no iOS focus zoom)",
+          "font-size: 16px;" in rgi_css, rgi_css[:200])
+    check("v1.3.5: css styles .regen-head, .regen-divider, .regen-foot, .regen-star, .regen-submit",
+          ".regen-head {" in css and ".regen-divider {" in css and ".regen-foot {" in css
+          and ".regen-star {" in css and ".regen-submit {" in css)
+    check("v1.3.5: css locks document scroll while regen modal is open (html.regen-open)",
+          "html.regen-open, html.regen-open body { overflow: hidden; }" in css)
 
-    # (3) 렌더 확인: buildActionsHtml · buildMessageHtml
-    fctx.eval("__StoryWeb.state.messages = ["
-              "{id:901, role:'user', kind:'chat', content:'첫 말', variants:[{content:'첫 말'}], activeVariant:0},"
-              "{id:902, role:'assistant', kind:'chat', content:'첫 답변', variants:[{content:'첫 답변'}], activeVariant:0},"
-              "{id:905, role:'user', kind:'chat', content:'고칠 내 말', variants:[{content:'고칠 내 말'}], activeVariant:0},"
-              "{id:906, role:'assistant', kind:'chat', content:'최신 답변', variants:[{content:'최신 답변'}], activeVariant:0}];"
-              "__StoryWeb.state.editingId = null;")
-    act_last = fjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages[3], 906)")
-    check("v1.3.5: latest reply action bar has 🔄 다시 생성 then ✏️ 내 말 고쳐 다시 pointing at the preceding user (905)",
-          'data-act="regen" data-id="906"' in act_last
-          and 'data-act="edit-prev-user" data-id="905"' in act_last
-          and act_last.find('data-act="regen"') < act_last.find('data-act="edit-prev-user"'), act_last)
-    act_old = fjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages[1], 906)")
-    check("v1.3.5: older reply has no edit-prev-user shortcut", "edit-prev-user" not in act_old)
-    act_user = fjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages[2], 906)")
-    check("v1.3.5: user message action bar has no edit-prev-user shortcut", "edit-prev-user" not in act_user)
+    # (3) 정적 검사: 액션 바 정리 · 모달 열기/닫기/제출 · 방향 지시 · 이벤트
+    check("v1.3.5: action bar has no extra 내 말 고쳐 다시 shortcut (clean bar)",
+          "edit-prev-user" not in app_src and "내 말 고쳐 다시" not in app_src)
+    check("v1.3.5: onMessagesClick regen → openRegenModal(id) (does not call API directly)",
+          "act === 'regen'" in app_src and "openRegenModal(id);" in app_src)
+    m_open = _block(app_src, "function openRegenModal(id)", "function closeRegenModal()")
+    check("v1.3.5: openRegenModal guards busy/streaming · summarizing · lastRegen · API key",
+          all(t in m_open for t in ["state.busy || state.streaming", "state.summarizing",
+                                    "lastRegenerableId() !== id", "ensureApiKey()"]), m_open[:300])
+    check("v1.3.5: openRegenModal prefills #regenUserInput from preceding user message, clears direction, shows modal",
+          "precedingUserMsgId(id)" in m_open and "currentContent(prevMsg)" in m_open
+          and "dom.regenUserInput.value = prevMsg ? currentContent(prevMsg) : '';" in m_open
+          and "dom.regenDirectionInput.value = '';" in m_open
+          and "dom.regenModal.hidden = false;" in m_open
+          and "classList.add('regen-open')" in m_open)
+    m_close = _block(app_src, "function closeRegenModal()", "async function onRegenSubmit()")
+    check("v1.3.5: closeRegenModal hides modal, removes html.regen-open, clears regenTargetId",
+          "dom.regenModal.hidden = true;" in m_close and "classList.remove('regen-open')" in m_close
+          and "state.regenTargetId = null;" in m_close, m_close)
+    m_submit = _block(app_src, "async function onRegenSubmit()", "async function switchVariant")
+    check("v1.3.5: onRegenSubmit guards busy/streaming · summarizing · target · API key",
+          all(t in m_submit for t in ["state.busy || state.streaming", "state.summarizing",
+                                      "lastRegenerableId() !== targetId", "ensureApiKey()"]), m_submit[:300])
+    check("v1.3.5: onRegenSubmit saves modified non-empty #regenUserInput to the preceding user message in IndexedDB",
+          "userText !== currentContent(pm)" in m_submit and "userText.trim()" in m_submit
+          and "pm.variants[idx].content = userText;" in m_submit
+          and "pm.variants[idx].editedAt = nowIso();" in m_submit
+          and "await dbPut('messages', pm);" in m_submit)
+    check("v1.3.5: onRegenSubmit passes { direction } into regenerateMessage after closing #regenModal",
+          "closeRegenModal();" in m_submit
+          and "regenerateMessage(targetId, direction ? { direction: direction } : undefined)" in m_submit
+          and "dom.regenDirectionInput" in m_submit)
+    m_regenfn = _block(app_src, "async function regenerateMessage(id, opts)", "function onMessagesClick")
+    check("v1.3.5: regenerateMessage accepts opts and passes them through runStream",
+          "runStream(m, 'regenerate', m.turnNum || maxTurn(), opts || null)" in m_regenfn, m_regenfn)
+    check("v1.3.5: runStream accepts opts and calls buildContext(targetMsg, opts)",
+          "async function runStream(targetMsg, mode, turn, opts)" in app_src
+          and "var llmMessages = buildContext(targetMsg, opts);" in app_src)
+    m_ctx = _block(app_src, "function buildContext(targetMsg, opts)", "/* ---------------- 전송 · 스트리밍")
+    check("v1.3.5: buildContext appends one-time [이번 재생성 방향 지시: ...] system hint only when direction present",
+          "var direction = (opts && opts.direction) ? String(opts.direction).trim() : '';" in m_ctx
+          and "if (direction) {" in m_ctx
+          and "[이번 재생성 방향 지시: ' + direction + ']" in m_ctx
+          and "role: 'system'" in m_ctx, m_ctx[-500:])
+    check("v1.3.5: buildContext does not write anything (direction never persisted to chat history)",
+          "dbPut" not in m_ctx and "dbAdd" not in m_ctx and "state.messages.push" not in m_ctx)
+    check("v1.3.5: bindGlobalEvents wires #btnRegenClose, #btnRegenSubmit, #btnRegenAction (*), backdrop, Escape",
+          "dom.btnRegenClose.addEventListener('click', closeRegenModal);" in app_src
+          and "dom.btnRegenSubmit.addEventListener('click', function () { onRegenSubmit(); });" in app_src
+          and "dom.btnRegenAction.addEventListener('click', function () { wrapActionMark(dom.regenUserInput); });" in app_src
+          and "if (ev.target === dom.regenModal) closeRegenModal();" in app_src
+          and "if (dom.regenModal && !dom.regenModal.hidden) {\n      closeRegenModal();\n      return;\n    }" in app_src)
+    check("v1.3.5: __StoryWeb exports openRegenModal / closeRegenModal / onRegenSubmit / regenerateMessage / buildContext",
+          all(t in app_src for t in ["openRegenModal: openRegenModal,", "closeRegenModal: closeRegenModal,",
+                                      "onRegenSubmit: onRegenSubmit,", "regenerateMessage: regenerateMessage,",
+                                      "buildContext: buildContext"]))
 
-    fctx.eval("__StoryWeb.state.editingId = 905;")
-    ed_last_user = fjs("__StoryWeb.buildMessageHtml(__StoryWeb.state.messages[2], 906)")
-    check("v1.3.5: editing the user message before lastRegenId shows 저장 후 새 답변 + 저장 + 취소",
-          'data-act="save-edit-regen" data-id="905"' in ed_last_user and "저장 후 새 답변" in ed_last_user
-          and ed_last_user.find('data-act="save-edit-regen"') < ed_last_user.find('data-act="save-edit"')
-          and 'data-act="cancel-edit"' in ed_last_user)
-    ed_old_user = fjs("__StoryWeb.buildMessageHtml(__StoryWeb.state.messages[0], 906)")
-    check("v1.3.5: editing an older user message hides 저장 후 새 답변", "save-edit-regen" not in ed_old_user)
-    ed_last_asst = fjs("__StoryWeb.buildMessageHtml(__StoryWeb.state.messages[3], 906)")
-    check("v1.3.5: editing the latest assistant reply has no 저장 후 새 답변", "save-edit-regen" not in ed_last_asst)
-    fctx.eval("__StoryWeb.state.editingId = null;")
-
-    # (4) 기능 테스트: 가짜 IndexedDB + 가짜 SSE 스트림으로 클릭 → 편집 → 저장 후 새 답변
-    edit_sid = js_async(fctx, "__StoryWeb.createScenario({title:'내 말 고쳐 다시 테스트'})")
-    u1_id = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:1, role:'user', kind:'chat', content:'첫 내 말', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'첫 내 말', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % edit_sid)
-    a1_id = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:1, role:'assistant', kind:'chat', content:'첫 답변', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'첫 답변', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % edit_sid)
-    u2_id = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:2, role:'user', kind:'chat', content:'바꿔 볼 내 말', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'바꿔 볼 내 말', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % edit_sid)
-    a2_id = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:2, role:'assistant', kind:'chat', content:'두 번째 답변', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'두 번째 답변', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % edit_sid)
+    # (4) 기능 테스트: 가짜 IndexedDB + 가짜 SSE 스트림으로 재생성 모달 전체 흐름
+    regen_sid = js_async(fctx, "__StoryWeb.createScenario({title:'재생성 모달 테스트'})")
+    ru1 = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:1, role:'user', kind:'chat', content:'첫 내 말', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'첫 내 말', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % regen_sid)
+    ra1 = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:1, role:'assistant', kind:'chat', content:'첫 답변', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'첫 답변', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % regen_sid)
+    ru2 = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:2, role:'user', kind:'chat', content:'바꿔 볼 내 말', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'바꿔 볼 내 말', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % regen_sid)
+    ra2 = js_async(fctx, "__StoryWeb.dbAdd('messages', {scenarioId:%d, turnNum:2, role:'assistant', kind:'chat', content:'두 번째 답변', model:'m', createdAt:'2026-12-23T00:00:00', variants:[{content:'두 번째 답변', model:'m', createdAt:'2026-12-23T00:00:00'}], activeVariant:0})" % regen_sid)
     js_async(fctx, "__StoryWeb.loadInitialMessages()")
-    check("v1.3.5 test story: 4 messages loaded, lastRegen=a2, precedingUser=a1? no → u2",
+    check("v1.3.5 regen story: 4 messages loaded, lastRegen=ra2, precedingUser=ru2",
           fjs("__StoryWeb.state.messages.length") == 4
-          and fjs("__StoryWeb.lastRegenerableId()") == a2_id
-          and fjs("__StoryWeb.precedingUserMsgId(__StoryWeb.lastRegenerableId())") == u2_id,
-          str((fjs("__StoryWeb.state.messages.length"), fjs("__StoryWeb.lastRegenerableId()"), a2_id)))
+          and fjs("__StoryWeb.lastRegenerableId()") == ra2
+          and fjs("__StoryWeb.precedingUserMsgId(__StoryWeb.lastRegenerableId())") == ru2,
+          str((fjs("__StoryWeb.state.messages.length"), fjs("__StoryWeb.lastRegenerableId()"), ra2)))
 
-    # 편집 상자 · 클릭 이벤트 스텁 (rAF는 즉시 실행해 스크롤·포커스를 확인)
-    fctx.eval(
-        "globalThis.__editArticle = { scrolled: false, opts: null, scrollIntoView: function (o) { this.scrolled = true; this.opts = o; } };"
-        "globalThis.__editTa = { value: '바꿔 볼 내 말', focused: false, focusOpts: null, setSelectionRange: function(){},"
-        "  focus: function (o) { this.focused = true; this.focusOpts = o || null; } };"
-        "__StoryWeb.dom.messages = { innerHTML: '', querySelector: function (sel) {"
-        "  if (sel.indexOf('article[data-msg-id') === 0) return __editArticle;"
-        "  if (sel.indexOf('[data-edit-area=') === 0) return __editTa; return null; } };"
-        "globalThis.requestAnimationFrame = function (fn) { fn(); return 0; };"
-        "globalThis.__editEvt = { target: { closest: function (sel) {"
-        "  if (sel !== '[data-act]') return null;"
-        "  return { getAttribute: function (k) { return k === 'data-act' ? 'edit-prev-user' : (k === 'data-id' ? '" + str(u2_id) + "' : null); } };"
-        "} } };"
-        "__StoryWeb.onMessagesClick(__editEvt);"
-    )
-    check("v1.3.5: edit-prev-user click opens editing for the preceding user message (editingId/openActionsId = u2)",
-          fjs("__StoryWeb.state.editingId") == u2_id and fjs("__StoryWeb.state.openActionsId") == u2_id,
-          str((fjs("__StoryWeb.state.editingId"), u2_id)))
-    edit_html = fjs("__StoryWeb.dom.messages.innerHTML")
-    check("v1.3.5: rendered edit view for u2 has textarea + 저장 후 새 답변 button",
-          ('data-edit-area="%d"' % u2_id) in edit_html
-          and ('data-act="save-edit-regen" data-id="%d"' % u2_id) in edit_html
-          and "저장 후 새 답변" in edit_html)
-    check("v1.3.5: startEditMessage scrolled the edited message smoothly into view and focused the textarea (preventScroll)",
-          fjs("__editArticle.scrolled") is True
-          and fjs("__editArticle.opts && __editArticle.opts.behavior") == "smooth"
-          and fjs("__editArticle.opts && __editArticle.opts.block") == "center"
-          and fjs("__editTa.focusOpts && __editTa.focusOpts.preventScroll") is True,
-          str((fjs("__editArticle.scrolled"), fjs("__editTa.focusOpts"))))
+    fctx.eval(r"""
+    globalThis.__mkRegenEl = function (val) {
+      return {
+        value: val || '', hidden: true, style: {}, focused: false, selStart: 0, selEnd: 0, focusCalls: 0,
+        selectionStart: 0, selectionEnd: 0,
+        focus: function () { this.focused = true; this.focusCalls++; },
+        setSelectionRange: function (a, b) { this.selStart = a; this.selEnd = b; this.selectionStart = a; this.selectionEnd = b; },
+        classList: { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } }
+      };
+    };
+    __StoryWeb.dom.regenModal = __mkRegenEl();
+    __StoryWeb.dom.regenModal.hidden = true;
+    __StoryWeb.dom.regenUserInput = __mkRegenEl('');
+    __StoryWeb.dom.regenDirectionInput = __mkRegenEl('');
+    __StoryWeb.dom.messages = __StoryWeb.dom.messages || { innerHTML: '', querySelector: function () { return null; } };
+    if (!document.documentElement.classList) {
+      document.documentElement.classList = { __c: {}, add: function (k) { this.__c[k] = 1; }, remove: function (k) { delete this.__c[k]; }, contains: function (k) { return !!this.__c[k]; } };
+    }
+    globalThis.requestAnimationFrame = function (fn) { fn(); return 0; };
+    globalThis.__regenEvt = function (act, id) {
+      return { target: { closest: function (sel) {
+        if (sel !== '[data-act]') return null;
+        return { getAttribute: function (k) { return k === 'data-act' ? act : (k === 'data-id' ? String(id) : null); } };
+      } } };
+    };
+    __StoryWeb.state.settings.apiKey = 'sk-or-test';
+    __StoryWeb.state.editingId = null;
+    """)
 
-    # 가드: 생성 중 · 기억 정리 중 · 대상 아님 · 빈 텍스트 · API 키 없음 → 저장/생성하지 않음
-    fctx.eval("globalThis.__fetchCalls = 0; globalThis.__lastPayload = null;"
-              "globalThis.fetch = function(){ __fetchCalls++; return Promise.reject(new Error('offline test')); };"
-              "__StoryWeb.state.busy = true;")
-    r_busy = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u2_id)
-    check("v1.3.5: saveEditAndRegenerate blocked while busy (false, no fetch, edit mode stays)",
-          r_busy is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.state.editingId") == u2_id)
-    fctx.eval("__StoryWeb.state.busy = false; __StoryWeb.state.summarizing = true;")
-    r_sum = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u2_id)
-    check("v1.3.5: saveEditAndRegenerate blocked while summarizing (false, no fetch, edit mode stays)",
-          r_sum is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.state.editingId") == u2_id)
-    fctx.eval("__StoryWeb.state.summarizing = false;")
-    r_wrong = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u1_id)
-    check("v1.3.5: saveEditAndRegenerate refuses a user message not immediately before lastRegenId",
-          r_wrong is False and fjs("__fetchCalls") == 0)
-    fctx.eval("__StoryWeb.state.settings.apiKey = '';")
-    r_nokey = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u2_id)
-    check("v1.3.5: missing API key → false, no fetch, edit mode stays open (nothing saved)",
-          r_nokey is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.state.editingId") == u2_id)
-    still_old = js_async(fctx, "__StoryWeb.dbGet('messages', %d).then(function(m){ return m.content; })" % u2_id)
-    check("v1.3.5: guard paths did not alter the stored user message", still_old == "바꿔 볼 내 말", str(still_old))
-    fctx.eval("__editTa.value = '   '; __StoryWeb.state.settings.apiKey = 'sk-or-test';")
-    r_empty = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u2_id)
-    check("v1.3.5: empty edited text → refused (false, no fetch, edit mode stays)",
-          r_empty is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.state.editingId") == u2_id)
+    # 액션 바 정리 확인: 마지막 답변에는 regen/편집/삭제, 내 말 고쳐 다시 없음
+    act_last = fjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages[3], " + str(ra2) + ")")
+    check("v1.3.5: latest reply action bar = 🔄 다시 생성 · ✏️ 편집 · 🗑️ 삭제 (no edit-prev-user, clean)",
+          'data-act="regen" data-id="%d"' % ra2 in act_last
+          and 'data-act="edit" data-id="%d"' % ra2 in act_last
+          and 'data-act="delete" data-id="%d"' % ra2 in act_last
+          and "edit-prev-user" not in act_last and "내 말 고쳐 다시" not in act_last
+          and "ver-switch" not in act_last, act_last)
 
-    # 본 흐름: 텍스트 수정 → 저장 후 새 답변 (가짜 SSE 스트림이 새 변형을 만든다)
+    # 가드: 생성 중이면 모달이 열리지 않는다
+    fctx.eval("__StoryWeb.state.busy = true; __StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + "));")
+    check("v1.3.5: regen click while busy does not open the modal",
+          fjs("__StoryWeb.dom.regenModal.hidden") is True and fjs("__StoryWeb.state.regenTargetId") is None)
+    fctx.eval("__StoryWeb.state.busy = false;")
+    check("v1.3.5: openRegenModal refuses a non-latest assistant id",
+          fjs("__StoryWeb.openRegenModal(" + str(ra1) + ")") is False
+          and fjs("__StoryWeb.dom.regenModal.hidden") is True)
+
+    # 🔄 다시 생성 클릭 → #regenModal 열림 + 직전 내 메시지 프리필
+    fctx.eval("__StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + "));")
+    check("v1.3.5: clicking 🔄 다시 생성 (regen) opens #regenModal with target = latest reply",
+          fjs("__StoryWeb.state.regenTargetId") == ra2 and fjs("__StoryWeb.dom.regenModal.hidden") is False,
+          str((fjs("__StoryWeb.state.regenTargetId"), fjs("__StoryWeb.dom.regenModal.hidden"))))
+    check("v1.3.5: #regenUserInput is prefilled with the preceding user message text (and focused)",
+          fjs("__StoryWeb.dom.regenUserInput.value") == "바꿔 볼 내 말"
+          and fjs("__StoryWeb.dom.regenUserInput.focused") is True
+          and fjs("__StoryWeb.dom.regenUserInput.selStart") == len("바꿔 볼 내 말"),
+          str((fjs("__StoryWeb.dom.regenUserInput.value"), fjs("__StoryWeb.dom.regenUserInput.focused"), fjs("__StoryWeb.dom.regenUserInput.selStart"))))
+    check("v1.3.5: #regenDirectionInput starts empty and html.regen-open is set",
+          fjs("__StoryWeb.dom.regenDirectionInput.value") == ""
+          and fjs("document.documentElement.classList.contains('regen-open')") is True)
+
+    # ✕ 닫기: 저장하지 않고 닫힘
+    fctx.eval("__StoryWeb.closeRegenModal();")
+    check("v1.3.5: closeRegenModal hides modal, clears target, removes html.regen-open",
+          fjs("__StoryWeb.dom.regenModal.hidden") is True and fjs("__StoryWeb.state.regenTargetId") is None
+          and fjs("document.documentElement.classList.contains('regen-open')") is False)
+
+    # 다시 열어서 * 버튼(선택 감싸기 / 빈 선택 **) 동작 확인
+    fctx.eval("__StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + "));")
+    fctx.eval("__StoryWeb.dom.regenUserInput.value = '안녕 세상'; __StoryWeb.dom.regenUserInput.setSelectionRange(0, 2); __StoryWeb.wrapActionMark(__StoryWeb.dom.regenUserInput);")
+    check("v1.3.5: * button wraps selection in #regenUserInput and puts caret after closing star",
+          fjs("__StoryWeb.dom.regenUserInput.value") == "*안녕* 세상"
+          and fjs("__StoryWeb.dom.regenUserInput.selStart") == 4
+          and fjs("__StoryWeb.dom.regenUserInput.selEnd") == 4,
+          str((fjs("__StoryWeb.dom.regenUserInput.value"), fjs("__StoryWeb.dom.regenUserInput.selStart"))))
+    fctx.eval("__StoryWeb.dom.regenUserInput.value = '끝에 추가'; __StoryWeb.dom.regenUserInput.setSelectionRange(5, 5); __StoryWeb.wrapActionMark(__StoryWeb.dom.regenUserInput);")
+    check("v1.3.5: * button with empty selection inserts ** with caret inside in #regenUserInput",
+          fjs("__StoryWeb.dom.regenUserInput.value") == "끝에 추가**"
+          and fjs("__StoryWeb.dom.regenUserInput.selStart") == 6,
+          str((fjs("__StoryWeb.dom.regenUserInput.value"), fjs("__StoryWeb.dom.regenUserInput.selStart"))))
+    check("v1.3.5: #btnRegenAction is bound to wrapActionMark(dom.regenUserInput)",
+          "dom.btnRegenAction.addEventListener('click', function () { wrapActionMark(dom.regenUserInput); });" in app_src)
+
+    # 스트림 목 + 방향 지시 전달 확인을 위해 모달을 다시 연다
+    fctx.eval("__StoryWeb.closeRegenModal(); __StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + "));")
+
+    # 가드: 방향/대상 없음 · summarizing · API 키 없음
+    fctx.eval("globalThis.__fetchCalls = 0; globalThis.__lastPayload = null; globalThis.fetch = function(){ __fetchCalls++; return Promise.reject(new Error('offline test')); };")
+    fctx.eval("__StoryWeb.closeRegenModal();")
+    r_notarget = js_async(fctx, "__StoryWeb.onRegenSubmit()")
+    check("v1.3.5: onRegenSubmit with no open modal target → false (no fetch)",
+          r_notarget is False and fjs("__fetchCalls") == 0)
+    fctx.eval("__StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + ")); __StoryWeb.state.summarizing = true;")
+    r_sum = js_async(fctx, "__StoryWeb.onRegenSubmit()")
+    check("v1.3.5: onRegenSubmit blocked while summarizing → false (no fetch, modal stays)",
+          r_sum is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.dom.regenModal.hidden") is False)
+    fctx.eval("__StoryWeb.state.summarizing = false; __StoryWeb.state.settings.apiKey = '';")
+    r_nokey = js_async(fctx, "__StoryWeb.onRegenSubmit()")
+    check("v1.3.5: onRegenSubmit without API key → false (no fetch, modal stays)",
+          r_nokey is False and fjs("__fetchCalls") == 0 and fjs("__StoryWeb.dom.regenModal.hidden") is False)
+    fctx.eval("__StoryWeb.state.settings.apiKey = 'sk-or-test';")
+
+    # 본 흐름: 내 말 수정 + 방향 지시 → 저장 후 새 답변 (가짜 SSE 스트림)
     fctx.eval(r"""
     globalThis.TextDecoder = function () {
       this.decode = function (v) { return v ? String(v.__str || '') : ''; };
     };
-    globalThis.__editTa.value = '고쳐 쓴 내 말';
+    __StoryWeb.dom.regenUserInput.value = '고쳐 쓴 내 말';
+    __StoryWeb.dom.regenDirectionInput.value = '더 어둡고 긴장감 있게';
+    globalThis.__fetchCalls = 0;
+    globalThis.__lastPayload = null;
     globalThis.fetch = function (url, opts) {
       __fetchCalls++;
       try { __lastPayload = JSON.parse(opts.body); } catch (e) {}
@@ -1850,31 +1919,67 @@ def main():
       });
     };
     """)
-    r_save = js_async(fctx, "__StoryWeb.saveEditAndRegenerate(%d)" % u2_id)
-    check("v1.3.5: saveEditAndRegenerate → true and exactly one regenerate fetch",
-          r_save is True and fjs("__fetchCalls") == 1, str((r_save, fjs("__fetchCalls"))))
-    u2_row = json.loads(fjs("JSON.stringify((function(){ var m = __StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0]; return {content:m.content, v0:m.variants[0].content, editedAt:m.variants[0].editedAt || null}; })())" % u2_id))
-    check("v1.3.5: edited user message saved (state content + variants[0] + editedAt)",
-          u2_row["content"] == "고쳐 쓴 내 말" and u2_row["v0"] == "고쳐 쓴 내 말" and bool(u2_row.get("editedAt")), str(u2_row))
-    u2_db = js_async(fctx, "__StoryWeb.dbGet('messages', %d).then(function(m){ return m.content + '|' + m.variants[0].content; })" % u2_id)
-    check("v1.3.5: edited user message persisted to IndexedDB", u2_db == "고쳐 쓴 내 말|고쳐 쓴 내 말", str(u2_db))
-    check("v1.3.5: edit mode closed and busy/streaming false after the flow",
-          fjs("__StoryWeb.state.editingId") is None and fjs("__StoryWeb.state.busy") is False
-          and fjs("__StoryWeb.state.streaming") is False)
-    last_msg = json.loads(fjs("JSON.stringify((function(){ var m = __lastPayload.messages; return m[m.length - 1]; })())"))
+    r_submit = js_async(fctx, "__StoryWeb.onRegenSubmit()")
+    check("v1.3.5: onRegenSubmit → true with exactly one regenerate fetch",
+          r_submit is True and fjs("__fetchCalls") == 1, str((r_submit, fjs("__fetchCalls"))))
+    check("v1.3.5: modal closed after submit (hidden, regen-open removed, target cleared)",
+          fjs("__StoryWeb.dom.regenModal.hidden") is True
+          and fjs("document.documentElement.classList.contains('regen-open')") is False
+          and fjs("__StoryWeb.state.regenTargetId") is None)
+    u2_state = json.loads(fjs("JSON.stringify((function(){ var m = __StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0]; return {content:m.content, v0:m.variants[0].content, editedAt:m.variants[0].editedAt || null}; })())" % ru2))
+    check("v1.3.5: modified #regenUserInput text saved to the preceding user message (state content + variants[0] + editedAt)",
+          u2_state["content"] == "고쳐 쓴 내 말" and u2_state["v0"] == "고쳐 쓴 내 말"
+          and bool(u2_state.get("editedAt")), str(u2_state))
+    u2_db = js_async(fctx, "__StoryWeb.dbGet('messages', %d).then(function(m){ return m.content + '|' + m.variants[0].content + '|' + (m.variants[0].editedAt ? 'E' : 'N'); })" % ru2)
+    check("v1.3.5: modified user message persisted to IndexedDB", u2_db == "고쳐 쓴 내 말|고쳐 쓴 내 말|E", str(u2_db))
+    p_msgs = json.loads(fjs("JSON.stringify(__lastPayload.messages)"))
+    last_msg = p_msgs[-1]
+    dir_count = sum(1 for m in p_msgs if "[이번 재생성 방향 지시:" in str(m.get("content", "")))
+    direction_msg_ok = (last_msg.get("role") == "system"
+                        and "[이번 재생성 방향 지시: 더 어둡고 긴장감 있게]" in last_msg.get("content", ""))
+    prev_msg = p_msgs[-2] if len(p_msgs) >= 2 else {}
     old_sent = fjs("JSON.stringify(__lastPayload).indexOf('바꿔 볼 내 말') !== -1")
-    check("v1.3.5: regenerate payload sends the edited text as the last user message (old text gone)",
-          last_msg["role"] == "user" and last_msg["content"] == "고쳐 쓴 내 말" and old_sent is False,
-          str((last_msg.get("role"), last_msg.get("content"), old_sent)))
-    a2_row = json.loads(fjs("JSON.stringify((function(){ var m = __StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0]; return {variants:m.variants.length, active:m.activeVariant, content:m.content, last:m.variants[m.variants.length-1].content, usage:m.variants[m.variants.length-1].completionTokens}; })())" % a2_id))
-    check("v1.3.5: fresh variant appended to the latest reply (2 variants, active 2nd, new content + usage)",
+    check("v1.3.5: outgoing prompt carries edited user message + one-time [이번 재생성 방향 지시: …] hint",
+          direction_msg_ok and dir_count == 1 and prev_msg.get("role") == "user"
+          and prev_msg.get("content") == "고쳐 쓴 내 말" and old_sent is False,
+          str((last_msg.get("role"), last_msg.get("content", "")[:120], dir_count, prev_msg.get("content"), old_sent)))
+    state_has_dir = fjs("JSON.stringify(__StoryWeb.state.messages).indexOf('더 어둡고 긴장감 있게') !== -1")
+    db_has_dir = js_async(fctx, "__StoryWeb.getAllMessages(" + str(regen_sid) + ").then(function(ms){ return JSON.stringify(ms).indexOf('더 어둡고 긴장감 있게') !== -1; })")
+    check("v1.3.5: direction text is NOT saved into chat history (state or IndexedDB)",
+          state_has_dir is False and db_has_dir is False, str((state_has_dir, db_has_dir)))
+    a2_row = json.loads(fjs("JSON.stringify((function(){ var m = __StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0]; return {variants:m.variants.length, active:m.activeVariant, content:m.content, last:m.variants[m.variants.length-1].content, usage:m.variants[m.variants.length-1].completionTokens}; })())" % ra2))
+    check("v1.3.5: fresh variant appended (2 variants, active 2nd, new content + usage)",
           a2_row["variants"] == 2 and a2_row["active"] == 1 and a2_row["content"] == "*거울이 흔들렸다.*"
           and a2_row["last"] == "*거울이 흔들렸다.*" and a2_row["usage"] == 22, str(a2_row))
-    ver_html = fjs("__StoryWeb.dom.messages.innerHTML")
-    check("v1.3.5: rendered latest reply now shows version switcher 2 / 2 and the fresh text",
-          "ver-label\">2 / 2<" in ver_html and "거울이" in ver_html and "흔들렸다" in ver_html)
-    a2_db_variants = js_async(fctx, "__StoryWeb.dbGet('messages', %d).then(function(m){ return m.variants.length + '|' + m.activeVariant; })" % a2_id)
+    check("v1.3.5: edit mode closed and busy/streaming false after flow",
+          fjs("__StoryWeb.state.editingId") is None and fjs("__StoryWeb.state.busy") is False
+          and fjs("__StoryWeb.state.streaming") is False)
+    a2_db_variants = js_async(fctx, "__StoryWeb.dbGet('messages', %d).then(function(m){ return m.variants.length + '|' + m.activeVariant; })" % ra2)
     check("v1.3.5: regenerated 2-variant reply persisted to IndexedDB", a2_db_variants == "2|1", str(a2_db_variants))
+
+    # 두 번째 재생성: 내 말 그대로 + 방향 없음 → 사용자 메시지는 다시 저장하지 않고 방향 지시도 없음
+    fctx.eval("__StoryWeb.onMessagesClick(__regenEvt('regen', " + str(ra2) + "));")
+    check("v1.3.5: reopening modal prefills the already-edited user text and resets direction",
+          fjs("__StoryWeb.dom.regenUserInput.value") == "고쳐 쓴 내 말"
+          and fjs("__StoryWeb.dom.regenDirectionInput.value") == "")
+    edited_at_before = fjs("__StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0].variants[0].editedAt" % ru2)
+    r_submit2 = js_async(fctx, "__StoryWeb.onRegenSubmit()")
+    p2_msgs = json.loads(fjs("JSON.stringify(__lastPayload.messages)"))
+    dir2 = sum(1 for m in p2_msgs if "[이번 재생성 방향 지시:" in str(m.get("content", "")))
+    check("v1.3.5: unchanged text + empty direction → no edit rewrite, no direction hint, still regenerates",
+          r_submit2 is True and fjs("__fetchCalls") == 2 and dir2 == 0
+          and p2_msgs[-1].get("role") == "user" and p2_msgs[-1].get("content") == "고쳐 쓴 내 말"
+          and fjs("__StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0].variants[0].editedAt" % ru2) == edited_at_before,
+          str((r_submit2, fjs("__fetchCalls"), dir2, p2_msgs[-1].get("content"))))
+    a2_v3 = fjs("__StoryWeb.state.messages.filter(function(x){ return x.id === %d; })[0].variants.length" % ra2)
+    check("v1.3.5: second regenerate adds a third variant (< 3 / 3 >)", a2_v3 == 3, str(a2_v3))
+
+    # 마지막 답변 액션 바: 버전 스위처 + 🔄 다시 생성 + ✏️ 편집 + 🗑️ 삭제 (깔끔)
+    act_after = fjs("__StoryWeb.buildActionsHtml(__StoryWeb.state.messages[__StoryWeb.state.messages.length - 1], " + str(ra2) + ")")
+    check("v1.3.5: action bar after regenerate keeps version switcher + regen/edit/delete and no extra shortcut",
+          "ver-switch" in act_after and 'data-act="regen"' in act_after
+          and 'data-act="edit"' in act_after and 'data-act="delete"' in act_after
+          and "edit-prev-user" not in act_after and "3 / 3" in act_after, act_after)
 
     # ------------------------------------------------------------------
     print("\n============================================")

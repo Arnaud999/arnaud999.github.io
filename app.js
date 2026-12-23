@@ -738,6 +738,7 @@ var state = {
   streamText: '',
   editingId: null,
   openActionsId: null,
+  regenTargetId: null,
   suggestions: [],
   suggestLoading: false,
   memTab: 'world',
@@ -750,6 +751,7 @@ var DOM_IDS = [
   'story', 'btnLoadOlder', 'messages', 'statusBar', 'statusText',
   'suggestBar', 'btnExpandInput', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
   'expandModal', 'expandComposerSheet', 'expandInput', 'btnExpandAction', 'btnExpandClose', 'btnExpandSend',
+  'regenModal', 'regenSheet', 'regenUserInput', 'regenDirectionInput', 'btnRegenClose', 'btnRegenSubmit', 'btnRegenAction',
   'welcome', 'btnLoadPreset', 'btnNewStory',
   'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
   'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
@@ -1169,10 +1171,6 @@ function buildActionsHtml(m, lastRegenId) {
   if (m.role === 'assistant' && m.kind !== 'status') {
     if (m.id === lastRegenId) {
       parts.push('<button type="button" data-act="regen" data-id="' + m.id + '">🔄 다시 생성</button>');
-      var prevUserId = precedingUserMsgId(lastRegenId);
-      if (prevUserId != null) {
-        parts.push('<button type="button" class="act-edit-regen" data-act="edit-prev-user" data-id="' + prevUserId + '">✏️ 내 말 고쳐 다시</button>');
-      }
     }
     var vs = m.variants || [];
     if (vs.length > 1) {
@@ -1624,7 +1622,7 @@ async function callOnce(messages, opts) {
 
 /* ---------------- 컨텍스트 조립 ---------------- */
 
-function buildContext(targetMsg) {
+function buildContext(targetMsg, opts) {
   var settings = state.settings;
   var list = state.messages.slice().sort(function (a, b) { return a.id - b.id; });
   var introParts = [];
@@ -1667,6 +1665,11 @@ function buildContext(targetMsg) {
 
   var msgs = [{ role: 'system', content: system }];
   for (var k = 0; k < history.length; k++) msgs.push(history[k]);
+  /* 재생성 방향 지시는 이번 요청 프롬프트에만 넣고 대화 기록에는 저장하지 않는다 */
+  var direction = (opts && opts.direction) ? String(opts.direction).trim() : '';
+  if (direction) {
+    msgs.push({ role: 'system', content: '[이번 재생성 방향 지시: ' + direction + ']\n이번 재생성 답변 하나에만 이 지시를 반영하고, 앞으로의 대화 기록에는 남기지 마세요.' });
+  }
   return msgs;
 }
 
@@ -1679,7 +1682,7 @@ async function persistPartial(targetMsg, acc) {
   try { await dbPut('messages', targetMsg); } catch (e) {}
 }
 
-async function runStream(targetMsg, mode, turn) {
+async function runStream(targetMsg, mode, turn, opts) {
   var controller = new AbortController();
   state.controller = controller;
   state.busy = true;
@@ -1699,7 +1702,7 @@ async function runStream(targetMsg, mode, turn) {
   var persistTimer = null;
 
   try {
-    var llmMessages = buildContext(targetMsg);
+    var llmMessages = buildContext(targetMsg, opts);
     var payload = buildPayload(startModel, llmMessages, {
       temperature: state.settings.temperature,
       maxTokens: state.settings.maxTokens,
@@ -2126,25 +2129,92 @@ async function saveEditAndRegenerate(id) {
   return true;
 }
 
-/* 내 메시지 편집 상자를 바로 열고 화면 가운데로 부드럽게 스크롤한다 */
-function startEditMessage(id) {
-  var m = findMessage(id);
-  if (!m) return;
-  state.editingId = id;
-  state.openActionsId = id;
-  renderMessages();
+/* ---------------- 🔄 재생성 모달 (v1.3.5) ----------------
+   최신 답변의 🔄 다시 생성은 API를 바로 부르지 않고,
+   직전 내 메시지를 고칠 수 있는 #regenModal을 먼저 연다. */
+
+function openRegenModal(id) {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 다시 시도해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 다시 생성해 주세요.');
+    return false;
+  }
+  if (lastRegenerableId() !== id) {
+    showToast('가장 최근 답변만 다시 생성할 수 있어요.');
+    return false;
+  }
+  if (!ensureApiKey()) return false;
+  if (!dom.regenModal || !dom.regenUserInput) return false;
+  var prevUserId = precedingUserMsgId(id);
+  var prevMsg = prevUserId != null ? findMessage(prevUserId) : null;
+  state.regenTargetId = id;
+  dom.regenUserInput.value = prevMsg ? currentContent(prevMsg) : '';
+  if (dom.regenDirectionInput) dom.regenDirectionInput.value = '';
+  dom.regenModal.hidden = false;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.add('regen-open');
+  }
   requestAnimationFrame(function () {
-    if (!dom.messages || typeof dom.messages.querySelector !== 'function') return;
-    var article = dom.messages.querySelector('article[data-msg-id="' + id + '"]');
-    if (article && typeof article.scrollIntoView === 'function') {
-      try { article.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-      catch (e) { try { article.scrollIntoView(); } catch (e2) {} }
+    if (dom.regenUserInput && typeof dom.regenUserInput.focus === 'function') {
+      try { dom.regenUserInput.focus(); } catch (e) {}
     }
-    var ta = dom.messages.querySelector('[data-edit-area="' + id + '"]');
-    if (ta) {
-      try { ta.focus({ preventScroll: true }); } catch (e3) { try { ta.focus(); } catch (e4) {} }
-    }
+    try { dom.regenUserInput.setSelectionRange(dom.regenUserInput.value.length, dom.regenUserInput.value.length); } catch (e2) {}
   });
+  return true;
+}
+
+function closeRegenModal() {
+  if (dom.regenModal) dom.regenModal.hidden = true;
+  if (document.documentElement && document.documentElement.classList) {
+    document.documentElement.classList.remove('regen-open');
+  }
+  state.regenTargetId = null;
+  try { if (document.activeElement && typeof document.activeElement.blur === 'function') document.activeElement.blur(); } catch (e) {}
+}
+
+async function onRegenSubmit() {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 다시 시도해 주세요.');
+    return false;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 다시 생성해 주세요.');
+    return false;
+  }
+  var targetId = state.regenTargetId;
+  if (targetId == null || lastRegenerableId() !== targetId) {
+    showToast('가장 최근 답변만 다시 생성할 수 있어요.');
+    closeRegenModal();
+    return false;
+  }
+  if (!ensureApiKey()) return false;
+  var prevUserId = precedingUserMsgId(targetId);
+  var userText = dom.regenUserInput ? dom.regenUserInput.value : '';
+  var direction = dom.regenDirectionInput ? String(dom.regenDirectionInput.value || '').trim() : '';
+  if (prevUserId != null && userText.trim()) {
+    var pm = findMessage(prevUserId);
+    if (pm && userText !== currentContent(pm)) {
+      if (!Array.isArray(pm.variants) || !pm.variants.length) {
+        pm.variants = [{ content: pm.content || '', model: pm.model || null, createdAt: pm.createdAt || '' }];
+      }
+      var idx = Math.min(Math.max(pm.activeVariant || 0, 0), pm.variants.length - 1);
+      pm.variants[idx].content = userText;
+      pm.variants[idx].editedAt = nowIso();
+      pm.content = userText;
+      try {
+        await dbPut('messages', pm);
+      } catch (e) {
+        showToast('수정 내용을 저장하지 못했어요.', 'error');
+        return false;
+      }
+    }
+  }
+  closeRegenModal();
+  await regenerateMessage(targetId, direction ? { direction: direction } : undefined);
+  return true;
 }
 
 async function switchVariant(id, delta) {
@@ -2181,7 +2251,7 @@ async function deleteMessageFlow(id) {
   showToast('삭제했어요.', '', 1400);
 }
 
-async function regenerateMessage(id) {
+async function regenerateMessage(id, opts) {
   if (state.busy || state.streaming) {
     showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 다시 시도해 주세요.');
     return;
@@ -2198,7 +2268,7 @@ async function regenerateMessage(id) {
   state.editingId = null;
   state.openActionsId = id;
   updateBusyUI();
-  await runStream(m, 'regenerate', m.turnNum || maxTurn());
+  await runStream(m, 'regenerate', m.turnNum || maxTurn(), opts || null);
 }
 
 function onMessagesClick(e) {
@@ -2214,8 +2284,6 @@ function onMessagesClick(e) {
     state.editingId = id;
     state.openActionsId = id;
     renderMessages();
-  } else if (act === 'edit-prev-user') {
-    startEditMessage(id);
   } else if (act === 'cancel-edit') {
     state.editingId = null;
     renderMessages();
@@ -2226,7 +2294,7 @@ function onMessagesClick(e) {
   } else if (act === 'delete') {
     deleteMessageFlow(id);
   } else if (act === 'regen') {
-    regenerateMessage(id);
+    openRegenModal(id);
   } else if (act === 'ver-prev') {
     switchVariant(id, -1);
   } else if (act === 'ver-next') {
@@ -3281,6 +3349,7 @@ async function activateScenario(id) {
   await setSetting(ACTIVE_SCENARIO_KEY, state.activeScenarioId);
   state.editingId = null;
   state.openActionsId = null;
+  state.regenTargetId = null;
   state.suggestions = [];
   state.suggestLoading = false;
   state.hasOlder = false;
@@ -3933,6 +4002,12 @@ function bindGlobalEvents() {
   dom.btnExpandAction.addEventListener('click', insertExpandActionMark);
   dom.btnExpandClose.addEventListener('click', function () { closeExpandEditor(true); });
   dom.btnExpandSend.addEventListener('click', onExpandSendClick);
+  dom.btnRegenClose.addEventListener('click', closeRegenModal);
+  dom.btnRegenSubmit.addEventListener('click', function () { onRegenSubmit(); });
+  dom.btnRegenAction.addEventListener('click', function () { wrapActionMark(dom.regenUserInput); });
+  dom.regenModal.addEventListener('click', function (ev) {
+    if (ev.target === dom.regenModal) closeRegenModal();
+  });
   dom.expandModal.addEventListener('click', function (ev) {
     if (ev.target === dom.expandModal) closeExpandEditor(true);
   });
@@ -4053,6 +4128,10 @@ function bindGlobalEvents() {
     if (ev.key !== 'Escape') return;
     if (state.modal) {
       state.modal.finish(state.modal.isPrompt ? null : false);
+      return;
+    }
+    if (dom.regenModal && !dom.regenModal.hidden) {
+      closeRegenModal();
       return;
     }
     if (expandOpen) {
@@ -4222,7 +4301,9 @@ if (typeof globalThis !== 'undefined') {
     renderMessages: renderMessages,
     saveEdit: saveEdit,
     saveEditAndRegenerate: saveEditAndRegenerate,
-    startEditMessage: startEditMessage,
+    openRegenModal: openRegenModal,
+    closeRegenModal: closeRegenModal,
+    onRegenSubmit: onRegenSubmit,
     regenerateMessage: regenerateMessage,
     onMessagesClick: onMessagesClick,
     buildContext: buildContext
