@@ -623,11 +623,11 @@ def main():
     check("no other SCENARIO_ID identifier references",
           "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
           str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
-    check("cache buster style.css?v=6", bool(re.search(r'href="style\.css\?v=6"', html)))
+    check("cache buster style.css?v=7", bool(re.search(r'href="style\.css\?v=7"', html)))
     check("topbar is opaque with no backdrop blur",
           "backdrop-filter" not in css
           and "--header-bg: #141518;" in css and "--header-bg: #f7f4ee;" in css)
-    check("cache buster app.js?v=7", bool(re.search(r'src="app\.js\?v=7"', html)))
+    check("cache buster app.js?v=8", bool(re.search(r'src="app\.js\?v=8"', html)))
     # --- iOS 26 홈 화면 PWA 상단 흐림 근본 수정: 문서 스크롤 + 불투명 sticky 헤더/푸터 ---
     m_htmlbody = re.search(r"html,\s*body\s*\{([^}]*)\}", css, re.S)
     check("html, body rule has no overflow lock / fixed height",
@@ -910,6 +910,83 @@ def main():
     check("creating again after empty DB works and activates new story",
           sid_new >= 1 and fjs("__StoryWeb.state.activeScenarioId") == sid_new
           and fjs("__StoryWeb.state.scenario.title") == "재시작 이야기")
+
+    # ------------------------------------------------------------------
+    section("10. 최신 버전 새로고침 버튼 (v1.2.0)")
+    check("html has btnForceReload with label 🔄 최신 버전 새로고침",
+          'id="btnForceReload"' in html and "🔄 최신 버전 새로고침" in html)
+    check("html has version caption 버전 v1.2.0 (#appVersion)",
+          'id="appVersion"' in html and "버전 v1.2.0" in html)
+    check("app.js APP_VERSION bumped to 1.2.0", "var APP_VERSION = '1.2.0';" in app_src)
+    check("app.js binds btnForceReload click → forceReload",
+          "dom.btnForceReload.addEventListener('click', function () { forceReload(); })" in app_src)
+    check("forceReload clears CacheStorage and updates service workers",
+          "caches.keys()" in app_src and "caches.delete(k)" in app_src
+          and "navigator.serviceWorker.getRegistrations()" in app_src and "r.update()" in app_src)
+    check("forceReload navigates with timestamp query param via location.replace",
+          "window.location.replace(next)" in app_src and "buildReloadUrl(window.location.href, Date.now())" in app_src
+          and "'_r='" in app_src)
+    check("app.js cleans _r param on load via history.replaceState",
+          "cleanReloadParamFromLocation();" in app_src and "window.history.replaceState" in app_src)
+    check("app.js syncs #appVersion caption from APP_VERSION",
+          "dom.appVersion.textContent = '버전 v' + APP_VERSION" in app_src)
+    fr_blk = _block(app_src, "function clearAppCaches()", "/* ---------------- 이벤트 바인딩")
+    check("forceReload/clearAppCaches never touch IndexedDB",
+          bool(fr_blk) and all(t not in fr_blk for t in
+          ["indexedDB", "dbPut(", "dbAdd(", "dbDelete(", "dbGet(", "openDB(", "deleteDatabase"]),
+          str([t for t in ["indexedDB", "dbPut(", "dbAdd(", "dbDelete(", "dbGet(", "openDB(", "deleteDatabase"] if t in fr_blk]))
+
+    # 순수 함수: 캐시 버스터 URL 생성/정리
+    check("buildReloadUrl adds _r to plain URL",
+          js("__StoryWeb.buildReloadUrl('https://archblue0317-png.github.io/', 123)") == "https://archblue0317-png.github.io/?_r=123",
+          js("__StoryWeb.buildReloadUrl('https://archblue0317-png.github.io/', 123)"))
+    check("buildReloadUrl keeps other query + hash and replaces old _r",
+          js("__StoryWeb.buildReloadUrl('https://archblue0317-png.github.io/?a=1&_r=9#top', 42)")
+          == "https://archblue0317-png.github.io/?a=1&_r=42#top",
+          js("__StoryWeb.buildReloadUrl('https://archblue0317-png.github.io/?a=1&_r=9#top', 42)"))
+    check("stripReloadParam removes only _r (keeps query & hash)",
+          js("__StoryWeb.stripReloadParam('https://archblue0317-png.github.io/?a=1&_r=42#top')")
+          == "https://archblue0317-png.github.io/?a=1#top"
+          and js("__StoryWeb.stripReloadParam('https://archblue0317-png.github.io/?_r=42')")
+          == "https://archblue0317-png.github.io/",
+          js("__StoryWeb.stripReloadParam('https://archblue0317-png.github.io/?a=1&_r=42#top')"))
+    check("hasReloadParam detects _r only when present",
+          js("__StoryWeb.hasReloadParam('https://x/?_r=1')") is True
+          and js("__StoryWeb.hasReloadParam('https://x/?a=1')") is False
+          and js("__StoryWeb.hasReloadParam('https://x/')") is False)
+
+    # 기능 테스트: 생성 중 차단 · 대기 중 캐시 버스터 이동 · IndexedDB 무변경
+    sid_now = fjs("__StoryWeb.state.activeScenarioId")
+    before_counts = store_counts(sid_now)
+    fctx.eval("globalThis.__replaced = null; globalThis.location = { href: 'https://archblue0317-png.github.io/?foo=1#story', "
+              "replace: function(u){ __replaced = u; }, reload: function(){ __replaced = 'RELOAD'; } };")
+    fjs("__StoryWeb.state.busy = true")
+    r_busy = js_async(fctx, "__StoryWeb.forceReload()")
+    check("forceReload blocked while busy (returns false, no navigation)",
+          r_busy is False and fjs("__replaced") is None, str((r_busy, fjs("__replaced"))))
+    fjs("__StoryWeb.state.busy = false; __StoryWeb.state.streaming = true")
+    r_stream = js_async(fctx, "__StoryWeb.forceReload()")
+    check("forceReload blocked while streaming", r_stream is False and fjs("__replaced") is None)
+    fjs("__StoryWeb.state.streaming = false; __StoryWeb.state.summarizing = true")
+    r_sum = js_async(fctx, "__StoryWeb.forceReload()")
+    check("forceReload blocked while summarizing", r_sum is False and fjs("__replaced") is None)
+    fjs("__StoryWeb.state.summarizing = false")
+    r_ok = js_async(fctx, "__StoryWeb.forceReload()")
+    repl = fjs("__replaced")
+    check("forceReload navigates to _r cache-busted URL keeping query & hash",
+          r_ok is True and isinstance(repl, str)
+          and repl.startswith("https://archblue0317-png.github.io/?foo=1&_r=") and repl.endswith("#story"),
+          str(repl))
+    check("forceReload leaves IndexedDB data untouched",
+          store_counts(sid_now) == before_counts, str((before_counts, store_counts(sid_now))))
+    fctx.eval("globalThis.__replacedState = null; globalThis.location = { href: 'https://archblue0317-png.github.io/?a=1&_r=123#story' }; "
+              "globalThis.history = { replaceState: function(s, t, u){ __replacedState = u; } };")
+    cleaned = fjs("__StoryWeb.cleanReloadParamFromLocation()")
+    check("cleanReloadParamFromLocation strips _r via history.replaceState",
+          cleaned is True and fjs("__replacedState") == "/?a=1#story", str((cleaned, fjs("__replacedState"))))
+    check("cleanReloadParamFromLocation no-op without _r",
+          fctx.eval("globalThis.__replacedState = null; globalThis.location.href = 'https://archblue0317-png.github.io/?a=1'; "
+                    "__StoryWeb.cleanReloadParamFromLocation()") is False and fjs("__replacedState") is None)
 
     # ------------------------------------------------------------------
     print("\n============================================")

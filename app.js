@@ -10,7 +10,7 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.1.0';
+var APP_VERSION = '1.2.0';
 var LEGACY_SCENARIO_ID = 1;
 var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
@@ -754,6 +754,7 @@ var DOM_IDS = [
   'setLengthGuideOn', 'lengthGuideField', 'setLengthGuideText',
   'scnTitle', 'scnSubtitle', 'scnSystemPrompt', 'scnPersonaName', 'scnPersonaText', 'scnCoreRules', 'scnGenerationHints',
   'btnSaveScenario', 'btnResetCoreRules', 'btnExport', 'fileImport', 'btnLoadPreset2', 'btnNewStory2',
+  'btnForceReload', 'appVersion',
   'storiesSheet', 'storiesBody', 'btnNewStory3', 'btnLoadPreset3', 'fileImport3',
   'newStorySheet', 'nsTitle', 'nsSubtitle', 'nsSystemPrompt', 'nsPersonaName', 'nsPersonaText', 'nsOpening',
   'nsCoreRules', 'nsGenerationHints', 'btnCreateStory', 'btnCancelNewStory',
@@ -3390,6 +3391,115 @@ async function onModelSelectChange() {
   updateBusyUI();
 }
 
+/* ---------------- 최신 버전 새로고침 (캐시 무시 강제 리로드) ---------------- */
+
+// 캐시 버스터 쿼리(_r)를 붙인 URL을 만든다. 기존 _r·해시는 유지/재설정.
+function buildReloadUrl(href, stamp) {
+  var s = String(href || '');
+  var hashIdx = s.indexOf('#');
+  var base = hashIdx >= 0 ? s.slice(0, hashIdx) : s;
+  var hash = hashIdx >= 0 ? s.slice(hashIdx) : '';
+  var qIdx = base.indexOf('?');
+  var path = qIdx >= 0 ? base.slice(0, qIdx) : base;
+  var query = qIdx >= 0 ? base.slice(qIdx + 1) : '';
+  var kept = query ? query.split('&').filter(function (kv) {
+    return kv && kv.split('=')[0] !== '_r';
+  }) : [];
+  kept.push('_r=' + encodeURIComponent(String(stamp != null ? stamp : Date.now())));
+  return path + '?' + kept.join('&') + hash;
+}
+
+// 로드 후 주소창에서 _r 쿼리만 깔끔히 제거한다 (북마크·주소를 깨끗하게 유지).
+function stripReloadParam(href) {
+  var s = String(href || '');
+  var hashIdx = s.indexOf('#');
+  var base = hashIdx >= 0 ? s.slice(0, hashIdx) : s;
+  var hash = hashIdx >= 0 ? s.slice(hashIdx) : '';
+  var qIdx = base.indexOf('?');
+  if (qIdx < 0) return s;
+  var path = base.slice(0, qIdx);
+  var kept = base.slice(qIdx + 1).split('&').filter(function (kv) {
+    return kv && kv.split('=')[0] !== '_r';
+  });
+  return path + (kept.length ? '?' + kept.join('&') : '') + hash;
+}
+
+function hasReloadParam(href) {
+  var s = String(href || '');
+  var qIdx = s.indexOf('?');
+  if (qIdx < 0) return false;
+  var hashIdx = s.indexOf('#');
+  var query = s.slice(qIdx + 1, hashIdx >= 0 ? hashIdx : s.length);
+  return query.split('&').some(function (kv) { return kv.split('=')[0] === '_r'; });
+}
+
+function cleanReloadParamFromLocation() {
+  try {
+    if (typeof window === 'undefined' || !window.location) return false;
+    if (!hasReloadParam(window.location.href)) return false;
+    if (window.history && typeof window.history.replaceState === 'function') {
+      var clean = stripReloadParam(window.location.href);
+      var pathIdx = clean.indexOf('://');
+      var afterHost = pathIdx >= 0 ? clean.indexOf('/', pathIdx + 3) : 0;
+      var rel = afterHost >= 0 ? clean.slice(afterHost) : clean;
+      window.history.replaceState(null, '', rel || '/');
+      return true;
+    }
+  } catch (e) { /* 주소 정리는 실패해도 무해 */ }
+  return false;
+}
+
+// CacheStorage(서비스 워커 캐시)와 서비스 워커가 있으면 정리·업데이트한다.
+// IndexedDB(my_story_web)는 절대 건드리지 않는다.
+function clearAppCaches() {
+  var jobs = [];
+  try {
+    if (typeof caches !== 'undefined' && caches && typeof caches.keys === 'function') {
+      jobs.push(caches.keys().then(function (keys) {
+        return Promise.all(keys.map(function (k) { return caches.delete(k); }));
+      }).catch(function () {}));
+    }
+  } catch (e) { /* CacheStorage 없음 */ }
+  try {
+    if (typeof navigator !== 'undefined' && navigator.serviceWorker && typeof navigator.serviceWorker.getRegistrations === 'function') {
+      jobs.push(navigator.serviceWorker.getRegistrations().then(function (regs) {
+        return Promise.all(regs.map(function (r) {
+          return (r && typeof r.update === 'function') ? r.update().catch(function () {}) : null;
+        }));
+      }).catch(function () {}));
+    }
+  } catch (e) { /* 서비스 워커 없음 */ }
+  return Promise.all(jobs).catch(function () {});
+}
+
+// 🔄 최신 버전 새로고침: 저장 데이터는 그대로 두고 서버에서 새 문서를 강제로 받아온다.
+function forceReload() {
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('지금 생성 중이에요. 끝나거나 기억 정리를 마친 뒤에 새로고침해 주세요.', '', 2800);
+    return Promise.resolve(false);
+  }
+  showToast('🔄 최신 버전을 불러오는 중…', '', 1800);
+  return clearAppCaches().then(function () {
+    if (typeof window === 'undefined' || !window.location) return false;
+    var next = null;
+    try {
+      next = buildReloadUrl(window.location.href, Date.now());
+    } catch (e) { next = null; }
+    try {
+      if (next && typeof window.location.replace === 'function') {
+        window.location.replace(next);
+      } else if (typeof window.location.reload === 'function') {
+        window.location.reload();
+      } else {
+        return false;
+      }
+      return true;
+    } catch (e2) {
+      return false;
+    }
+  });
+}
+
 /* ---------------- 이벤트 바인딩 ---------------- */
 
 function bindGlobalEvents() {
@@ -3454,6 +3564,7 @@ function bindGlobalEvents() {
   dom.btnNewStory2.addEventListener('click', openNewStorySheet);
   dom.btnLoadPreset.addEventListener('click', loadPresetFlow);
   dom.btnNewStory.addEventListener('click', openNewStorySheet);
+  dom.btnForceReload.addEventListener('click', function () { forceReload(); });
 
   // 이야기 목록 · 새 이야기
   dom.storiesBody.addEventListener('click', onStoriesClick);
@@ -3514,6 +3625,8 @@ function bindGlobalEvents() {
 
 async function initApp() {
   cacheDom();
+  cleanReloadParamFromLocation();
+  if (dom.appVersion) dom.appVersion.textContent = '버전 v' + APP_VERSION;
   state.isCoarse = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || ('ontouchstart' in window);
   bindGlobalEvents();
 
@@ -3617,7 +3730,14 @@ if (typeof globalThis !== 'undefined') {
     buildSystemPrompt: buildSystemPrompt,
     buildStatusReport: buildStatusReport,
     renderNarrative: renderNarrative,
-    renderBlockHtml: renderBlockHtml
+    renderBlockHtml: renderBlockHtml,
+    APP_VERSION: APP_VERSION,
+    buildReloadUrl: buildReloadUrl,
+    stripReloadParam: stripReloadParam,
+    hasReloadParam: hasReloadParam,
+    cleanReloadParamFromLocation: cleanReloadParamFromLocation,
+    clearAppCaches: clearAppCaches,
+    forceReload: forceReload
   };
 }
 

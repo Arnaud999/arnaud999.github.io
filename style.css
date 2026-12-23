@@ -853,6 +853,27 @@ textarea { resize: vertical; line-height: 1.55; }
 .file-btn { position: relative; overflow: hidden; }
 .app-info { margin-top: 16px; text-align: center; }
 
+/* 최신 버전 새로고침 (캐시 무시 강제 리로드) */
+.reload-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.reload-section .btn { width: 100%; }
+.reload-hint { margin-top: 0; }
+.version-caption {
+  margin-top: 2px;
+  text-align: center;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.85;
+}
+
 /* 기억 탭 */
 .mem-pending {
   font-size: 11px;
