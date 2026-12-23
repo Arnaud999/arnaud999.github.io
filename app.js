@@ -1,0 +1,3224 @@
+'use strict';
+
+/* ============================================================
+   스토리 스토리 스튜디오 — 정적 GitHub Pages용 스토리/롤플레이 스튜디오
+   - 외부 CDN·프레임워크 없음 (순수 HTML/CSS/Vanilla JS)
+   - OpenRouter로 브라우저에서 직접 stream:true SSE 실시간 스트리밍
+   - API 키·시나리오·대화·기억은 전부 IndexedDB에만 저장
+   ============================================================ */
+
+var DB_NAME = 'my_story_web';
+var DB_VERSION = 1;
+var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
+var APP_VERSION = '1.0.0';
+var SCENARIO_ID = 1;
+
+var MODELS = [
+  { id: 'google/gemini-3.8-flash', label: '플래시 3.8', tag: '묘사·설정 파악 최상급' },
+  { id: 'google/gemini-3-flash-preview', label: '플래시 3', tag: '가볍고 빠름' },
+  { id: 'google/gemini-4-hydrogen', label: '하이드로젠 4', tag: '4세대 상위' },
+  { id: 'google/gemini-2.5-pro', label: '프로 2.5', tag: '중량급' },
+  { id: 'google/gemini-3.1-pro-preview', label: '프로 3.1', tag: '중량급 최신' },
+  { id: 'anthropic/claude-sonnet-5', label: '클로드 소넷 5', tag: '문체·캐릭터 연기' },
+  { id: 'deepseek/deepseek-v4-flash', label: '딥시크 V4 플래시', tag: '초가성비' },
+  { id: 'google/gemini-2.5-flash-lite', label: '플래시 2.5 라이트', tag: '저가 균형' }
+];
+var CUSTOM_MODEL_VALUE = '__custom__';
+
+var WORLD_FIELDS = ['date_str', 'time_str', 'location', 'dormitory', 'inventory', 'vault_contents', 'changed_past', 'mystery_clues'];
+var WORLD_LABELS = {
+  date_str: '날짜',
+  time_str: '시간',
+  location: '장소',
+  dormitory: '기숙사·소속',
+  inventory: '소지품',
+  vault_contents: '금고 내용',
+  changed_past: '바꾼 과거와 결과',
+  mystery_clues: '미스터리 단서'
+};
+var EMPTY_WORLD = {
+  date_str: '', time_str: '', location: '', dormitory: '',
+  inventory: '', vault_contents: '', changed_past: '', mystery_clues: ''
+};
+
+var DEFAULT_CORE_RULES = `══════════ [대원칙 — 모든 시나리오 공통, 반드시 지킨다] ══════════
+- [시간축 분리] 모든 인물은 ① '과거'(이미 일어난 일)와 ② '스토리 진행상의 현재'(지금 이 장면까지 직접 겪고 들은 것)만 안다. ③ '원작의 미래'(아직 일어나지 않은 사건·결말·정체)는 절대 미리 알거나, 그 미래를 전제로 상황을 예단·통제하지 않는다.
+- [인물 독립성] 각 등장인물(NPC)은 원작·시나리오 설정의 고유한 성격, 목표, 말투, 욕망, 가치관, 이해관계를 끝까지 유지한다. 플레이어에게 이유 없이 호의적이거나, 순진·선량·우호적으로 변질되지 않는다. (예: 톰 리들이라면 냉철·계산적·매혹적이되 지배적인 본질을 절대 잃지 않고, 순진한 학생으로 만들지 않는다)
+- [관계 빌드업] 인물별 거리감·신뢰·경계·호감은 사건과 선택에 따라 서서히 변한다. 납득할 만한 계기 없이 한 번에 마음을 열거나 가까워지지 않는다.
+- [문체 규칙] 행동·표정·심리 묘사는 *별표*로 감싸 대사와 구분한다. 대사("...")에는 *별표*를 절대 붙이지 않는다. 플레이어(주인공)의 행동·대사·생각·감정·선택을 대신 넘겨짚거나 쓰지 않는다.
+- [설정 반영] 지팡이·기숙사 배정은 롤링 공식 기준과 페르소나 성격·선택을 반영하되, 원작 고유 지팡이 중복 지급이나 무조건적인 그리핀도르 배정은 피한다.`;
+
+var DEFAULT_GENERATION_HINTS = `[진행 지침]
+- 위 '현재 세계 상태'는 지금까지 이어진 기록이다. 장면이 바뀌면 그 장면의 첫 줄에 \`날짜 · 시간 · 장소\`를 표시하라. (예: \`1991년 8월 1일 · 오후 2:30 · 다이애건 앨리\`)
+- 이동, 획득, 관계 변화, 과거 변경, 금고 개방 같은 상태 변화는 서술 안에 자연스럽게 담아라. 확인되지 않은 사실을 이미 일어난 일처럼 쓰지 마라.
+- 플레이어의 행동·대사·생각·감정·선택을 대신 쓰지 마라. 장면은 플레이어가 이어 갈 수 있는 지점에서 멈추라.
+- 인물의 행동·표정·내면 심리 묘사는 *별표*로 감싸 대사와 구분되도록 쓰고, 플레이어가 *...*로 적은 행동·심리도 자연스럽게 이어받는다.
+- 등장인물은 각자의 성격과 이해관계대로 움직이며, 플레이어에게 이유 없이 호의적이거나 쉽게 마음을 열지 않는다. 무뚝뚝함, 의심, 거절, 무관심도 자연스럽게 표현한다.
+- 원작 지식과 이 세계에서 실제로 확인한 사실을 구분하라. 확실하지 않은 것은 소문이나 추측으로 다루라.
+- 소설처럼 생생한 묘사로 쓰되, 매번 선택지를 나열하지 말고 필요할 때만 제시하라.`;
+
+var DEFAULT_LENGTH_GUIDE = '한 번의 응답은 5~7문단 이내로 밀도 있게 작성하고, 주인공의 행동이나 대사를 대신 넘겨짚지 마라.';
+
+var DEFAULT_SETTINGS = {
+  apiKey: '',
+  model: 'google/gemini-3.8-flash',
+  temperature: 1.0,
+  maxTokens: 2200,
+  reasoningMode: 'auto',
+  reasoningExclude: true,
+  historyWindow: 24,
+  lengthGuideOn: true,
+  lengthGuideText: DEFAULT_LENGTH_GUIDE,
+  theme: 'dark'
+};
+
+var SUMMARIZER_PROMPT = `너는 오픈월드 시뮬레이터의 '기억 관리자'다. 아래 대화와 현재 세계 상태, 기존 인물/떡밥/요약을 읽고, 앞으로의 서술에 계속 쓰일 기억을 JSON 객체 하나로만 출력하라. 설명 문장이나 코드 펜스 없이 JSON 객체만 출력한다.
+
+출력 형식:
+{
+  "world_state": {
+    "date_str": "최신 날짜",
+    "time_str": "최신 시각",
+    "location": "현재 장소",
+    "dormitory": "기숙사 (없으면 미배정)",
+    "inventory": "소지품 요약",
+    "vault_contents": "금고 내용 요약",
+    "changed_past": "바뀐 과거(없으면 없음)",
+    "mystery_clues": "핵심 단서 / 로 구분"
+  },
+  "new_events": [{"title": "짧은 제목", "detail": "무슨 일이 있었고 결과가 어땠는지 1문장", "location": "장소", "importance": "높음 또는 보통", "turn_num": 0}],
+  "entity_updates": [{"name": "인물/존재 이름", "category": "current|mirror|lore", "traits": "성격/특징 1문장", "attitude": "주인공과의 관계성/태도 1문장", "new_facts": ["새로 밝혀진 사실"], "first_turn": 0}],
+  "foreshadowing_add": [{"title": "떡밥 제목", "detail": "복선·의문·약속·미해결 1문장", "importance": "높음 또는 보통"}],
+  "foreshadowing_resolve": [{"id": 0, "note": "회수 경위"}],
+  "summary": "이번 구간 핵심 줄거리 3~5줄(300자 이내).",
+  "chronicle": {"turn_range": "압축 대상 범위", "content": "연대기 6~10줄"}
+}
+
+규칙:
+- 대화에 실제 나온 사실만 간결히 기록. 원작·시나리오상 인물 본질(예: 톰 리들의 계산적·지배적 성격)을 순화하지 말고 사건에 따라 서서히 갱신.
+- new_events 최대 3개, foreshadowing_add 최대 2개.
+- chronicle은 [연대기로 압축할 오래된 요약]이 주어졌을 때만 작성, 없으면 null.
+- 반드시 닫히는 중괄호 } 까지 완전한 JSON만 출력.`;
+
+var SUGGEST_PROMPT = `너는 스토리 시뮬레이터의 '선택지 추천 도우미'다. 아래 시나리오·플레이어 페르소나·현재 세계 상태·최근 대화를 읽고, 플레이어가 다음 턴에 직접 입력할 만한 한국어 RP 대답 3개를 서로 뚜렷하게 다른 방향으로 제안하라.
+
+규칙:
+- 플레이어 본인이 보낼 행동·대사만 쓴다. 진행자(세계)의 반응이나 결과를 미리 쓰지 않는다.
+- 세 개는 겹치지 않는 다른 선택지여야 한다. (예: 과감한 행동, 신중한 탐색·질문, 관계·감정을 건드리는 대사)
+- 각 제안은 플레이어 페르소나의 성격·처지와 현재 장면에 맞아야 한다. 장면에 실제로 나온 장소·인물·물건만 사용한다.
+- *행동·표정·심리* 별표 묘사와 대사(또는 행동)를 자연스럽게 섞는다. 별표 안에 대사는 넣지 않는다.
+- 각 1~2문장, 110자 이내. 번호·설명 문구 없이 대답 본문만.
+- 설명 문장이나 코드 펜스 없이 JSON 객체 하나로만 출력한다: {"suggestions": ["...", "...", "..."]}`;
+
+/* ---------------- 작은 유틸 (순수 함수) ---------------- */
+
+function nowIso() { return new Date().toISOString(); }
+
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+    return c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;';
+  });
+}
+
+function clip(text, n) {
+  var t = String(text == null ? '' : text).trim();
+  if (t.length <= n) return t;
+  return t.slice(0, Math.max(0, n - 1)).replace(/\s+$/, '') + '…';
+}
+
+function clampNum(v, lo, hi, def) {
+  var n = Number(v);
+  if (!isFinite(n)) return def;
+  n = Math.round(n);
+  if (n < lo) n = lo;
+  if (n > hi) n = hi;
+  return n;
+}
+
+function extractJson(raw) {
+  var t = String(raw == null ? '' : raw).trim();
+  t = t.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try { return JSON.parse(t); } catch (e) {}
+  var i = t.indexOf('{');
+  var j = t.lastIndexOf('}');
+  if (i !== -1 && j > i) {
+    try { return JSON.parse(t.slice(i, j + 1)); } catch (e2) {}
+  }
+  var ai = t.indexOf('[');
+  var aj = t.lastIndexOf(']');
+  if (ai !== -1 && aj > ai) {
+    try { return JSON.parse(t.slice(ai, aj + 1)); } catch (e3) {}
+  }
+  return null;
+}
+
+function parseSuggestions(raw) {
+  var out = [];
+  var parsed = extractJson(raw);
+  var items = null;
+  if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    var keys = ['suggestions', 'choices', 'replies'];
+    for (var k = 0; k < keys.length; k++) {
+      if (Array.isArray(parsed[keys[k]])) { items = parsed[keys[k]]; break; }
+    }
+  } else if (Array.isArray(parsed)) {
+    items = parsed;
+  }
+  if (items) {
+    for (var i = 0; i < items.length && out.length < 3; i++) {
+      var it = items[i];
+      var s = (typeof it === 'string') ? it : (it && typeof it === 'object' ? (it.text || '') : '');
+      s = String(s).replace(/^\s*(?:[-•]\s+|\d+[.)]\s+)/, '').trim().replace(/^["']|["']$/g, '').trim();
+      if (s) out.push(s.slice(0, 600));
+    }
+  }
+  if (!out.length) {
+    var lines = String(raw == null ? '' : raw).split(/\n+/);
+    for (var j = 0; j < lines.length && out.length < 3; j++) {
+      var line = lines[j].replace(/^\s*(?:[-•*]\s+|\d+[.)]\s+)/, '').trim();
+      if (line.length >= 2 && line.indexOf('{') === -1) out.push(line.slice(0, 600));
+    }
+  }
+  return out;
+}
+
+function normalizeAlternation(list) {
+  var out = [];
+  (list || []).forEach(function (m) {
+    if (!m || (m.role !== 'user' && m.role !== 'assistant')) return;
+    var content = String(m.content || '').trim();
+    if (!content) return;
+    if (out.length && out[out.length - 1].role === m.role) {
+      out[out.length - 1] = { role: m.role, content: out[out.length - 1].content + '\n\n' + content };
+    } else {
+      out.push({ role: m.role, content: content });
+    }
+  });
+  return out;
+}
+
+function splitFacts(v) {
+  var out = [];
+  function push(s) { s = String(s == null ? '' : s).trim(); if (s && out.indexOf(s) === -1) out.push(s); }
+  if (Array.isArray(v)) { v.forEach(push); }
+  else if (typeof v === 'string') { v.split(/\n|;/).forEach(push); }
+  return out;
+}
+
+function normImportance(v) {
+  return String(v == null ? '' : v).indexOf('높') !== -1 ? '높음' : '보통';
+}
+
+function validCategory(c) {
+  return (c === 'current' || c === 'mirror' || c === 'lore') ? c : null;
+}
+
+function catLabel(cat) {
+  return { current: '현재 시점', mirror: '거울 연결', lore: '세계관 메모' }[cat] || '기타';
+}
+
+function modelLabel(id) {
+  var m = String(id || '');
+  for (var i = 0; i < MODELS.length; i++) {
+    if (MODELS[i].id === m) return MODELS[i].label;
+  }
+  return m || '모델 미지정';
+}
+
+function reasoningEffortFor(model, mode) {
+  if (mode && mode !== 'auto') return mode;
+  var m = String(model || '').toLowerCase();
+  if (m.indexOf('gemini-3') !== -1 || m.indexOf('gemini-4') !== -1) return 'minimal';
+  return 'none';
+}
+
+function buildPayload(model, messages, opts) {
+  opts = opts || {};
+  var effort = (opts.reasoningMode && opts.reasoningMode !== 'auto') ? opts.reasoningMode : reasoningEffortFor(model, 'auto');
+  var payload = {
+    model: model,
+    messages: messages,
+    temperature: opts.temperature != null ? opts.temperature : 1.0,
+    max_tokens: opts.maxTokens != null ? opts.maxTokens : 2200,
+    stream: !!opts.stream,
+    reasoning: {
+      effort: effort,
+      exclude: opts.reasoningExclude !== false
+    }
+  };
+  if (opts.stream) payload.usage = { include: true };
+  return payload;
+}
+
+/* ---------------- 키워드 기반 자동 기억 소환 ---------------- */
+
+var STOPWORDS = new Set([
+  '그리고', '하지만', '그러나', '그래서', '그런데', '정말', '진짜', '너무', '아주', '매우', '조금', '잠깐',
+  '지금', '여기', '저기', '거기', '우리', '너는', '나는', '제가', '내가', '네가', '당신', '그는', '그녀',
+  '있다', '없다', '했다', '한다', '이다', '아니다', '같은', '같이', '처럼', '때문', '그런', '이런', '저런',
+  '어떻게', '무엇', '누구', '어디', '언제', '왜냐', '다시', '아직', '이미', '그냥', '일단', '근데',
+  '또는', '및', '에서', '에게', '으로', '라고', '라는', '부터', '까지', '보다', '이거', '그거', '저거',
+  '무슨', '어떤', '모든', '각각', '다른', '하다', '되다', '싶다', '주다', '받다', '가다', '오다',
+  '말하다', '생각', '느끼다', '있는', '없는', '하는', '되는', '이곳', '그곳', '저곳', '나의', '너의',
+  '한번', '다음', '지난', '오늘', '내일', '어제', '방금', '계속', '먼저', '나중', '혹시', '만약',
+  'yes', 'the', 'and', 'you', 'that', 'this', 'with', 'for', 'was', 'are', 'but', 'not'
+]);
+
+var PARTICLE_SUFFIXES = [
+  '에게서', '한테서', '으로서', '으로써', '에서는', '에서도', '에게는', '에게도', '까지는', '부터는',
+  '에게', '에서', '으로', '로서', '로써', '까지', '부터', '보다', '처럼', '같이', '이랑', '한테', '께서',
+  '은', '는', '이', '가', '을', '를', '의', '에', '로', '도', '만', '과', '와', '랑', '서', '야', '아'
+];
+
+function stripParticle(tok) {
+  for (var i = 0; i < PARTICLE_SUFFIXES.length; i++) {
+    var suf = PARTICLE_SUFFIXES[i];
+    if (tok.length > suf.length && tok.slice(-suf.length) === suf && tok.length - suf.length >= 2) {
+      return tok.slice(0, -suf.length);
+    }
+  }
+  return tok;
+}
+
+function extractKeywords(text, extraNames) {
+  var low = String(text || '').toLowerCase();
+  var out = [], seen = {};
+  function add(k) {
+    k = String(k == null ? '' : k).trim().toLowerCase();
+    if (k.length < 2 || STOPWORDS.has(k) || seen[k]) return;
+    seen[k] = true;
+    out.push(k);
+  }
+  (extraNames || []).forEach(function (nm) {
+    var nl = String(nm == null ? '' : nm).trim().toLowerCase();
+    if (nl.length >= 2 && low.indexOf(nl) !== -1) add(nl);
+  });
+  var re = /[가-힣]{2,}|[A-Za-z][A-Za-z0-9_]{1,}/g;
+  var m;
+  while ((m = re.exec(low))) {
+    add(m[0]);
+    var stem = stripParticle(m[0]);
+    if (stem !== m[0]) add(stem);
+  }
+  return out.slice(0, 24);
+}
+
+function scoreHits(keywords, fields) {
+  var score = 0, hits = 0;
+  for (var i = 0; i < keywords.length; i++) {
+    var kw = keywords[i];
+    var best = 0;
+    for (var j = 0; j < fields.length; j++) {
+      var text = fields[j][0], weight = fields[j][1];
+      if (kw && text && text.indexOf(kw) !== -1 && weight > best) best = weight;
+    }
+    if (best > 0) { score += best; hits += 1; }
+  }
+  return { score: score, hits: hits };
+}
+
+function sortUnresolved(list) {
+  return (list || []).filter(function (f) { return !f.resolved; }).sort(function (a, b) {
+    var ai = (a.importance === '높음') ? 0 : 1;
+    var bi = (b.importance === '높음') ? 0 : 1;
+    if (ai !== bi) return ai - bi;
+    return (b.id || 0) - (a.id || 0);
+  });
+}
+
+function retrieveRelevant(queryText, memory, currentTurn, excludeEventIds) {
+  memory = memory || {};
+  var names = (memory.entities || []).filter(function (e) { return e.active !== 0; }).map(function (e) { return e.name; });
+  var keywords = extractKeywords(queryText, names);
+  if (!keywords.length) return { events: [], entities: [], foreshadowing: [], keywords: [] };
+  var low = String(queryText || '').toLowerCase();
+  var ex = excludeEventIds || {};
+  function isExcluded(id) {
+    if (typeof ex.has === 'function') return ex.has(id);
+    return !!ex[id];
+  }
+
+  var scoredEvents = [];
+  (memory.events || []).forEach(function (ev) {
+    if (ev.active === 0) return;
+    if (isExcluded(ev.id)) return;
+    var hit = scoreHits(keywords, [
+      [String(ev.title || '').toLowerCase(), 3.0],
+      [String(ev.detail || '').toLowerCase(), 1.0],
+      [String(ev.location || '').toLowerCase(), 2.0]
+    ]);
+    if (!hit.hits) return;
+    var score = hit.score + (ev.importance === '높음' ? 1.5 : 0);
+    var age = Math.max(0, currentTurn - (ev.turnNum || 0));
+    if (age <= 40) score += 1.0;
+    scoredEvents.push({ score: score, turn: ev.turnNum || 0, item: ev });
+  });
+  scoredEvents.sort(function (a, b) { return (b.score - a.score) || (b.turn - a.turn); });
+  var topEvents = scoredEvents.slice(0, 5).map(function (x) { return x.item; });
+
+  var scoredEnts = [];
+  (memory.entities || []).forEach(function (e) {
+    if (e.active === 0) return;
+    var nameL = String(e.name || '').toLowerCase();
+    var hit = scoreHits(keywords, [
+      [nameL, 4.0],
+      [String(e.traits || '').toLowerCase(), 1.5],
+      [String(e.attitude || '').toLowerCase(), 1.5],
+      [(e.facts || []).join(' ').toLowerCase(), 1.0]
+    ]);
+    var score = hit.score;
+    if (nameL && low.indexOf(nameL) !== -1) score += 5.0;
+    if (!hit.hits || score <= 0) return;
+    scoredEnts.push({ score: score, id: e.id || 0, item: e });
+  });
+  scoredEnts.sort(function (a, b) { return (b.score - a.score) || (b.id - a.id); });
+  var topEntities = scoredEnts.slice(0, 4).map(function (x) { return x.item; });
+
+  var scoredFs = [];
+  sortUnresolved(memory.foreshadowing).forEach(function (f) {
+    var hit = scoreHits(keywords, [
+      [String(f.title || '').toLowerCase(), 2.5],
+      [String(f.detail || '').toLowerCase(), 1.0]
+    ]);
+    if (!hit.hits) return;
+    var score = hit.score + (f.importance === '높음' ? 1.0 : 0);
+    scoredFs.push({ score: score, id: f.id || 0, item: f });
+  });
+  scoredFs.sort(function (a, b) { return (b.score - a.score) || (b.id - a.id); });
+  var topFs = scoredFs.slice(0, 4).map(function (x) { return x.item; });
+
+  return { events: topEvents, entities: topEntities, foreshadowing: topFs, keywords: keywords.slice(0, 12) };
+}
+
+function describeEntity(e) {
+  var pieces = [];
+  if (String(e.traits || '').trim()) pieces.push('성격/특징: ' + clip(e.traits, 220));
+  if (String(e.attitude || '').trim()) pieces.push('관계성/태도: ' + clip(e.attitude, 220));
+  if (Array.isArray(e.facts) && e.facts.length) pieces.push('알려진 사실: ' + clip(e.facts.slice(0, 6).join(' ; '), 320));
+  if (!pieces.length && String(e.fixedNote || '').trim()) pieces.push('고정 설정: ' + clip(e.fixedNote, 220));
+  var first = e.firstTurn ? (' · 첫 등장 T.' + e.firstTurn) : '';
+  var body = pieces.length ? pieces.join(' / ') : '(기록 없음)';
+  return '- [' + catLabel(e.category) + '] ' + e.name + first + ' | ' + body;
+}
+
+function buildSystemPrompt(scenario, settings, memory, related, introText) {
+  scenario = scenario || {};
+  settings = settings || {};
+  memory = memory || {};
+  var parts = [];
+
+  var core = String(scenario.coreRules != null ? scenario.coreRules : DEFAULT_CORE_RULES).trim();
+  if (core) parts.push(core);
+
+  var prompt = String(scenario.systemPrompt || '').trim();
+  if (prompt) parts.push('\n\n══════════ [시나리오 세계관 — 《' + (scenario.title || '') + '》] ══════════\n' + prompt);
+
+  var w = scenario.world || {};
+  parts.push('\n\n══════════ [현재 세계 상태 — 서술은 이 값을 기준으로 이어 간다] ══════════\n' +
+    '- 날짜: ' + (w.date_str || '—') + '\n' +
+    '- 시간: ' + (w.time_str || '—') + '\n' +
+    '- 장소: ' + (w.location || '—') + '\n' +
+    '- 기숙사/소속: ' + (w.dormitory || '—') + '\n' +
+    '- 소지품: ' + (w.inventory || '—') + '\n' +
+    '- 금고: ' + (w.vault_contents || '—') + '\n' +
+    '- 바꾼 과거와 결과: ' + (w.changed_past || '—') + '\n' +
+    '- 미스터리 단서: ' + (w.mystery_clues || '—'));
+
+  var persona = String((scenario.persona && scenario.persona.text) || '').trim();
+  parts.push('\n══════════ [플레이어 페르소나] ══════════\n' +
+    (persona ? clip(persona, 2500) : '(아직 설정되지 않음 — 플레이어가 직접 밝히기 전까지 나이·외형·현실의 삶을 임의로 정하지 않는다.)'));
+
+  if (introText && String(introText).trim()) {
+    parts.push('\n══════════ [첫 장면 — 인트로] ══════════\n' + clip(introText, 2400));
+  }
+
+  var note = String(scenario.userNote || '').trim();
+  if (note) parts.push('\n══════════ [플레이어가 고정해 둔 노트 — 항상 지킨다] ══════════\n' + clip(note, 2500));
+
+  var chronicles = (memory.chronicles || []).slice();
+  if (chronicles.length) {
+    var cBlocks = chronicles.slice(-6).map(function (c) {
+      return '[연대기 · ' + (c.turnRange || '') + ']\n' + clip(c.content, 520);
+    });
+    parts.push('\n══════════ [지금까지의 연대기 — 큰 줄기] ══════════\n' + cBlocks.join('\n\n'));
+  }
+
+  var summaries = (memory.summaries || []).slice();
+  if (summaries.length) {
+    var sBlocks = summaries.slice(-4).map(function (s) {
+      return '[요약 · ' + (s.turnRange || '') + ']\n' + clip(s.content, 560);
+    });
+    parts.push('\n══════════ [최근 기억 요약] ══════════\n' + sBlocks.join('\n\n'));
+  }
+
+  var entities = (memory.entities || []).filter(function (e) { return e.active !== 0; }).slice(0, 18);
+  if (entities.length) {
+    parts.push('\n══════════ [주요 인물·개체 기억] ══════════\n' + entities.map(describeEntity).join('\n'));
+  }
+
+  var fs = sortUnresolved(memory.foreshadowing).slice(0, 8);
+  if (fs.length) {
+    var fLines = fs.map(function (f) {
+      var imp = f.importance || '보통';
+      return '- (T.' + (f.turnNum || 0) + ' · ' + imp + ') ' + (f.title || '') + ' — ' + clip(f.detail, 180);
+    });
+    parts.push('\n══════════ [미회수 떡밥 — 복선·의문·약속, 필요할 때 자연스럽게 다시 다룬다] ══════════\n' + fLines.join('\n'));
+  }
+
+  var events = (memory.events || []).filter(function (e) { return e.active !== 0; }).slice().sort(function (a, b) {
+    return (a.turnNum || 0) - (b.turnNum || 0) || (a.id || 0) - (b.id || 0);
+  }).slice(-10);
+  if (events.length) {
+    var eLines = events.map(function (ev) {
+      var imp = ev.importance || '보통';
+      var loc = ev.location ? (' · ' + ev.location) : '';
+      var title = ev.title || clip(ev.detail || '', 60);
+      var detail = ev.detail || '';
+      if (detail && detail.trim() !== String(title).trim()) {
+        return '- (T.' + (ev.turnNum || 0) + loc + ' · ' + imp + ') ' + title + ' — ' + clip(detail, 160);
+      }
+      return '- (T.' + (ev.turnNum || 0) + loc + ' · ' + imp + ') ' + title;
+    });
+    parts.push('\n══════════ [최근 사건 기록] ══════════\n' + eLines.join('\n'));
+  }
+
+  if (related) {
+    var relLines = [];
+    (related.entities || []).forEach(function (e) { relLines.push('[인물] ' + describeEntity(e).replace(/^- /, '')); });
+    (related.events || []).forEach(function (ev) {
+      var imp = ev.importance || '보통';
+      var loc = ev.location ? (' · ' + ev.location) : '';
+      var title = ev.title || '';
+      var detail = ev.detail || '';
+      var body = title + ((detail && detail.trim() !== String(title).trim()) ? (' — ' + clip(detail, 220)) : '');
+      relLines.push('[사건] (T.' + (ev.turnNum || 0) + loc + ' · ' + imp + ') ' + body);
+    });
+    (related.foreshadowing || []).forEach(function (f) {
+      relLines.push('[떡밥·미회수] (T.' + (f.turnNum || 0) + ' · ' + (f.importance || '보통') + ') ' + (f.title || '') + ' — ' + clip(f.detail, 220));
+    });
+    if (relLines.length) {
+      parts.push('\n══════════ [관련 기억 소환 — 지금 장면과 키워드가 겹치는 과거 기록] ══════════\n' + relLines.slice(0, 13).map(function (l) { return '- ' + l; }).join('\n'));
+    }
+  }
+
+  var hints = String(scenario.generationHints || '').trim() || DEFAULT_GENERATION_HINTS;
+  parts.push('\n' + hints);
+
+  if (settings.lengthGuideOn !== false) {
+    var lg = String(settings.lengthGuideText || '').trim();
+    if (lg) parts.push('\n[분량 지침]\n- ' + lg);
+  }
+
+  return parts.join('');
+}
+
+/* ---------------- 서술 렌더링: 대사 / *행동·심리* ---------------- */
+
+function renderBlockHtml(block) {
+  var re = /\*\*([\s\S]+?)\*\*|\*([^*]+)\*|"([^"\n]+)"|“([^”\n]+)”/g;
+  var out = '', last = 0, m;
+  while ((m = re.exec(block))) {
+    out += esc(block.slice(last, m.index));
+    if (m[1] !== undefined) {
+      out += '<strong>' + renderDialogueOnly(m[1]) + '</strong>';
+    } else if (m[2] !== undefined) {
+      out += renderActionSpan(m[2]);
+    } else {
+      out += '<span class="dialogue">' + esc(m[0]) + '</span>';
+    }
+    last = re.lastIndex;
+  }
+  out += esc(block.slice(last));
+  return out.replace(/\n/g, '<br>');
+}
+
+function renderDialogueOnly(text) {
+  var re = /("[^"]+"|“[^”]+”)/g;
+  var out = '', last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) out += esc(text.slice(last, m.index));
+    out += '<span class="dialogue">' + esc(m[0]) + '</span>';
+    last = re.lastIndex;
+  }
+  if (last < text.length) out += esc(text.slice(last));
+  return out;
+}
+
+function renderActionSpan(inner) {
+  var re = /("[^"]+"|“[^”]+”)/g;
+  var out = '', last = 0, m, has = false;
+  while ((m = re.exec(inner))) {
+    if (m.index > last) { out += '<em class="action">' + esc(inner.slice(last, m.index)) + '</em>'; has = true; }
+    out += '<span class="dialogue">' + esc(m[0]) + '</span>';
+    last = re.lastIndex;
+  }
+  if (last < inner.length) { out += '<em class="action">' + esc(inner.slice(last)) + '</em>'; has = true; }
+  if (!has && !out) out = '<em class="action">' + esc(inner) + '</em>';
+  return out;
+}
+
+function renderNarrative(raw) {
+  var text = String(raw == null ? '' : raw).replace(/\r\n?/g, '\n').trim();
+  if (!text) return '';
+  var out = [];
+  var lines = text.split('\n');
+  var firstIdx = 0;
+  while (firstIdx < lines.length && !lines[firstIdx].trim()) firstIdx++;
+  if (firstIdx < lines.length) {
+    var firstLine = lines[firstIdx].trim();
+    if (/^(19|20)\d{2}년/.test(firstLine) && firstLine.indexOf('·') !== -1) {
+      out.push('<div class="scene-head">' + esc(firstLine) + '</div>');
+      lines = lines.slice(firstIdx + 1);
+    } else {
+      lines = lines.slice(firstIdx);
+    }
+  } else {
+    lines = [];
+  }
+  var body = lines.join('\n').trim();
+  if (body) {
+    var blocks = body.split(/\n\s*\n/);
+    for (var i = 0; i < blocks.length; i++) {
+      if (!blocks[i].trim()) continue;
+      out.push('<p>' + renderBlockHtml(blocks[i]) + '</p>');
+    }
+  }
+  return out.join('');
+}
+
+function buildStatusReport(scenario, memory) {
+  scenario = scenario || {};
+  memory = memory || {};
+  var w = scenario.world || {};
+  var lines = [];
+  lines.push('[상태 확인]');
+  lines.push('날짜·시간·장소: ' + (w.date_str || '—') + ' · ' + (w.time_str || '—') + ' · ' + (w.location || '—'));
+  lines.push('기숙사: ' + (w.dormitory || '미배정'));
+  lines.push('');
+  lines.push('〔주요 인물 관계〕');
+  var active = (memory.entities || []).filter(function (e) { return e.active !== 0; });
+  var mirrors = active.filter(function (e) { return e.category === 'mirror'; });
+  var currents = active.filter(function (e) { return e.category !== 'mirror' && e.category !== 'lore'; });
+  if (mirrors.length) {
+    lines.push('· 거울 연결(과거):');
+    mirrors.forEach(function (e) {
+      lines.push('  - ' + e.name + (e.attitude ? ' — ' + clip(e.attitude, 90) : ''));
+    });
+  }
+  if (currents.length) {
+    lines.push('· 현재 시점:');
+    currents.slice(0, 14).forEach(function (e) {
+      lines.push('  - ' + e.name + (e.attitude ? ' — ' + clip(e.attitude, 90) : ''));
+    });
+  }
+  lines.push('');
+  lines.push('〔소지품 · 금고〕');
+  lines.push('· 소지품: ' + (w.inventory || '—'));
+  lines.push('· 금고: ' + (w.vault_contents || '—'));
+  lines.push('');
+  lines.push('〔바꾼 과거와 결과〕');
+  lines.push(w.changed_past || '없음');
+  lines.push('');
+  lines.push('〔미스터리 단서〕');
+  lines.push(w.mystery_clues || '—');
+  var fs = sortUnresolved(memory.foreshadowing).slice(0, 10);
+  if (fs.length) {
+    lines.push('');
+    lines.push('〔미회수 떡밥〕');
+    fs.forEach(function (f) {
+      lines.push('· ' + (f.importance === '높음' ? '[중요] ' : '') + f.title + ' — ' + clip(f.detail, 90));
+    });
+  }
+  return lines.join('\n');
+}
+
+/* ============================================================
+   상태 · DOM
+   ============================================================ */
+
+var db = null;
+var dom = {};
+
+var state = {
+  scenario: null,
+  settings: Object.assign({}, DEFAULT_SETTINGS),
+  messages: [],
+  hasOlder: false,
+  loadingOlder: false,
+  memory: { entities: [], events: [], foreshadowing: [], summaries: [], chronicles: [] },
+  busy: false,
+  streaming: false,
+  summarizing: false,
+  controller: null,
+  streamTargetId: null,
+  streamText: '',
+  editingId: null,
+  openActionsId: null,
+  suggestions: [],
+  suggestLoading: false,
+  memTab: 'world',
+  modal: null,
+  loadingOlderBusy: false
+};
+
+var DOM_IDS = [
+  'btnSettings', 'modelSelect', 'btnTheme', 'btnMemory', 'memDot',
+  'story', 'btnLoadOlder', 'messages', 'statusBar', 'statusText',
+  'suggestBar', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
+  'welcome', 'btnLoadPreset', 'btnNewStory',
+  'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
+  'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
+  'setLengthGuideOn', 'lengthGuideField', 'setLengthGuideText',
+  'scnTitle', 'scnSubtitle', 'scnSystemPrompt', 'scnPersonaText', 'scnCoreRules', 'scnGenerationHints',
+  'btnSaveScenario', 'btnResetCoreRules', 'btnExport', 'fileImport', 'btnLoadPreset2', 'btnNewStory2',
+  'memorySheet', 'btnSummarize', 'memPending', 'memTabs', 'memBody',
+  'modal', 'modalTitle', 'modalMsg', 'modalInputRow', 'modalInput', 'modalCancel', 'modalOk',
+  'toastWrap'
+];
+
+function cacheDom() {
+  DOM_IDS.forEach(function (id) { dom[id] = document.getElementById(id); });
+}
+
+/* ---------------- IndexedDB 래퍼 ---------------- */
+
+function idbReq(req) {
+  return new Promise(function (resolve, reject) {
+    req.onsuccess = function () { resolve(req.result); };
+    req.onerror = function () { reject(req.error || new Error('IndexedDB error')); };
+  });
+}
+
+function idbTxDone(tx) {
+  return new Promise(function (resolve, reject) {
+    tx.oncomplete = function () { resolve(); };
+    tx.onerror = function () { reject(tx.error || new Error('IndexedDB tx error')); };
+    tx.onabort = function () { reject(tx.error || new Error('IndexedDB tx aborted')); };
+  });
+}
+
+function openDB() {
+  return new Promise(function (resolve, reject) {
+    if (!window.indexedDB) { reject(new Error('이 브라우저는 IndexedDB를 지원하지 않습니다.')); return; }
+    var req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = function () {
+      var d = req.result;
+      if (!d.objectStoreNames.contains('settings')) {
+        d.createObjectStore('settings', { keyPath: 'key' });
+      }
+      if (!d.objectStoreNames.contains('scenarios')) {
+        d.createObjectStore('scenarios', { keyPath: 'id', autoIncrement: true });
+      }
+      var simple = ['entities', 'events', 'foreshadowing', 'summaries', 'chronicles'];
+      if (!d.objectStoreNames.contains('messages')) {
+        var ms = d.createObjectStore('messages', { keyPath: 'id', autoIncrement: true });
+        ms.createIndex('scenario_id', ['scenarioId', 'id'], { unique: false });
+      }
+      simple.forEach(function (name) {
+        if (!d.objectStoreNames.contains(name)) {
+          var s = d.createObjectStore(name, { keyPath: 'id', autoIncrement: true });
+          s.createIndex('scenarioId', 'scenarioId', { unique: false });
+        }
+      });
+    };
+    req.onsuccess = function () { db = req.result; resolve(db); };
+    req.onerror = function () { reject(req.error || new Error('IndexedDB를 열지 못했습니다.')); };
+  });
+}
+
+function dbGet(store, key) {
+  return idbReq(db.transaction(store, 'readonly').objectStore(store).get(key));
+}
+function dbPut(store, value) {
+  var tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).put(value);
+  return idbTxDone(tx);
+}
+function dbAdd(store, value) {
+  var tx = db.transaction(store, 'readwrite');
+  var req = tx.objectStore(store).add(value);
+  return new Promise(function (resolve, reject) {
+    var id = null;
+    req.onsuccess = function () { id = req.result; };
+    tx.oncomplete = function () { resolve(id != null ? id : value.id); };
+    tx.onerror = function () { reject(tx.error || new Error('IndexedDB add error')); };
+    tx.onabort = function () { reject(tx.error || new Error('IndexedDB add aborted')); };
+  });
+}
+function dbDelete(store, key) {
+  var tx = db.transaction(store, 'readwrite');
+  tx.objectStore(store).delete(key);
+  return idbTxDone(tx);
+}
+function dbAll(store) {
+  return idbReq(db.transaction(store, 'readonly').objectStore(store).getAll());
+}
+function dbByIndex(store, indexName, key) {
+  var idx = db.transaction(store, 'readonly').objectStore(store).index(indexName);
+  return idbReq(idx.getAll(key));
+}
+
+function loadMessagePage(sid, beforeId, limit) {
+  return new Promise(function (resolve, reject) {
+    var idx = db.transaction('messages', 'readonly').objectStore('messages').index('scenario_id');
+    var lower = [sid, 0];
+    var upper = beforeId ? [sid, beforeId] : [sid, 9007199254740991];
+    var range = IDBKeyRange.bound(lower, upper, false, !!beforeId);
+    var rows = [];
+    var hasOlder = false;
+    var req = idx.openCursor(range, 'prev');
+    req.onerror = function () { reject(req.error); };
+    req.onsuccess = function () {
+      var cur = req.result;
+      if (!cur) { resolve({ rows: rows.reverse(), hasOlder: hasOlder }); return; }
+      if (rows.length < limit) {
+        rows.push(cur.value);
+        cur.continue();
+      } else {
+        hasOlder = true;
+        resolve({ rows: rows.reverse(), hasOlder: hasOlder });
+      }
+    };
+  });
+}
+
+function getAllMessages(sid) {
+  var idx = db.transaction('messages', 'readonly').objectStore('messages').index('scenario_id');
+  var range = IDBKeyRange.bound([sid, 0], [sid, 9007199254740991]);
+  return idbReq(idx.getAll(range)).then(function (rows) {
+    rows.sort(function (a, b) { return a.id - b.id; });
+    return rows;
+  });
+}
+
+function wipeScenarioData() {
+  var stores = ['messages', 'entities', 'events', 'foreshadowing', 'summaries', 'chronicles'];
+  var chain = Promise.resolve();
+  stores.forEach(function (name) {
+    chain = chain.then(function () {
+      return dbAll(name).then(function (all) {
+        var tx = db.transaction(name, 'readwrite');
+        var st = tx.objectStore(name);
+        for (var i = 0; i < all.length; i++) {
+          if (all[i].scenarioId === SCENARIO_ID || all[i].scenarioId == null) st.delete(all[i].id);
+        }
+        return idbTxDone(tx);
+      });
+    });
+  });
+  return chain.then(function () { return dbDelete('scenarios', SCENARIO_ID); });
+}
+
+/* ---------------- 설정 읽기/쓰기 ---------------- */
+
+function loadSettings() {
+  return dbAll('settings').then(function (rows) {
+    var s = Object.assign({}, DEFAULT_SETTINGS);
+    rows.forEach(function (r) { if (r && r.key) s[r.key] = r.value; });
+    state.settings = s;
+  });
+}
+
+function setSetting(key, val) {
+  state.settings[key] = val;
+  return dbPut('settings', { key: key, value: val }).catch(function (e) {
+    console.error('설정 저장 실패', e);
+  });
+}
+
+/* ---------------- 메시지 헬퍼 ---------------- */
+
+function normalizeMessage(m) {
+  if (!Array.isArray(m.variants) || !m.variants.length) {
+    m.variants = [{ content: m.content || '', model: m.model || null, createdAt: m.createdAt || '' }];
+  }
+  if (typeof m.activeVariant !== 'number' || m.activeVariant < 0 || m.activeVariant >= m.variants.length) m.activeVariant = 0;
+  if (!m.kind) m.kind = 'chat';
+  return m;
+}
+
+function currentContent(m) {
+  if (m && Array.isArray(m.variants) && m.variants.length) {
+    var v = m.variants[m.activeVariant];
+    if (!v) v = m.variants[0];
+    return (v && v.content) || '';
+  }
+  return (m && m.content) || '';
+}
+
+function activeVariant(m) {
+  if (m && Array.isArray(m.variants) && m.variants.length) {
+    return m.variants[m.activeVariant] || m.variants[0];
+  }
+  return null;
+}
+
+function findMessage(id) {
+  for (var i = 0; i < state.messages.length; i++) {
+    if (state.messages[i].id === id) return state.messages[i];
+  }
+  return null;
+}
+
+function maxTurn() {
+  var mx = 0;
+  for (var i = 0; i < state.messages.length; i++) {
+    var m = state.messages[i];
+    if (m.kind === 'status') continue;
+    var t = m.turnNum || 0;
+    if (t > mx) mx = t;
+  }
+  return mx;
+}
+
+function pendingTurns() {
+  if (!state.scenario) return 0;
+  return Math.max(0, maxTurn() - (state.scenario.lastSummarizedTurn || 0));
+}
+
+function nextTurnForSend() {
+  for (var i = state.messages.length - 1; i >= 0; i--) {
+    var m = state.messages[i];
+    if (m.kind === 'status') continue;
+    if (m.role === 'user') return m.turnNum || (maxTurn() + 1);
+    break;
+  }
+  return maxTurn() + 1;
+}
+
+function lastRegenerableId() {
+  for (var i = state.messages.length - 1; i >= 0; i--) {
+    var m = state.messages[i];
+    if (m.kind === 'status') continue;
+    if (m.kind === 'intro') continue;
+    if (m.role === 'assistant') return m.id;
+    if (m.role === 'user') return null;
+  }
+  return null;
+}
+
+/* ---------------- 시나리오 · 기억 불러오기 ---------------- */
+
+function loadScenario() {
+  return dbGet('scenarios', SCENARIO_ID).then(function (sc) {
+    state.scenario = sc || null;
+  });
+}
+
+function loadMemory() {
+  return Promise.all([
+    dbByIndex('entities', 'scenarioId', SCENARIO_ID),
+    dbByIndex('events', 'scenarioId', SCENARIO_ID),
+    dbByIndex('foreshadowing', 'scenarioId', SCENARIO_ID),
+    dbByIndex('summaries', 'scenarioId', SCENARIO_ID),
+    dbByIndex('chronicles', 'scenarioId', SCENARIO_ID)
+  ]).then(function (res) {
+    var catOrder = { current: 0, mirror: 1, lore: 2 };
+    var entities = res[0].slice().sort(function (a, b) {
+      var ca = catOrder[a.category] == null ? 3 : catOrder[a.category];
+      var cb = catOrder[b.category] == null ? 3 : catOrder[b.category];
+      return (ca - cb) || ((a.id || 0) - (b.id || 0));
+    });
+    var events = res[1].slice().sort(function (a, b) {
+      return ((a.turnNum || 0) - (b.turnNum || 0)) || ((a.id || 0) - (b.id || 0));
+    });
+    var foreshadowing = res[2].slice().sort(function (a, b) { return (a.id || 0) - (b.id || 0); });
+    var summaries = res[3].slice().sort(function (a, b) {
+      return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
+    });
+    var chronicles = res[4].slice().sort(function (a, b) {
+      return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
+    });
+    state.memory = {
+      entities: entities, events: events, foreshadowing: foreshadowing,
+      summaries: summaries, chronicles: chronicles
+    };
+  });
+}
+
+function loadInitialMessages() {
+  return loadMessagePage(SCENARIO_ID, null, 80).then(function (page) {
+    state.messages = page.rows.map(normalizeMessage);
+    state.hasOlder = page.hasOlder;
+  });
+}
+
+function loadOlder() {
+  if (state.loadingOlder || !state.hasOlder || !state.messages.length) return;
+  state.loadingOlder = true;
+  var firstId = state.messages[0].id;
+  var prevHeight = dom.story.scrollHeight;
+  var prevTop = dom.story.scrollTop;
+  loadMessagePage(SCENARIO_ID, firstId, 80).then(function (page) {
+    if (page.rows.length) {
+      state.messages = page.rows.map(normalizeMessage).concat(state.messages);
+    }
+    state.hasOlder = page.hasOlder;
+    state.loadingOlder = false;
+    renderMessages();
+    dom.story.scrollTop = prevTop + (dom.story.scrollHeight - prevHeight);
+  }).catch(function (e) {
+    state.loadingOlder = false;
+    showToast('이전 대화를 불러오지 못했어요: ' + (e.message || e), 'error');
+  });
+}
+
+/* ---------------- 테마 · 헤더 렌더 ---------------- */
+
+function applyTheme(theme) {
+  theme = (theme === 'light') ? 'light' : 'dark';
+  document.documentElement.setAttribute('data-theme', theme);
+  var meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', theme === 'dark' ? '#141518' : '#f7f4ee');
+  if (dom.btnTheme) {
+    dom.btnTheme.textContent = theme === 'dark' ? '☀' : '☾';
+    dom.btnTheme.title = theme === 'dark' ? '라이트 모드로 전환' : '다크 모드로 전환';
+  }
+  document.documentElement.style.colorScheme = theme;
+}
+
+function toggleTheme() {
+  var next = (document.documentElement.getAttribute('data-theme') === 'dark') ? 'light' : 'dark';
+  applyTheme(next);
+  setSetting('theme', next);
+}
+
+function renderModelSelect() {
+  if (!dom.modelSelect) return;
+  var cur = state.settings.model || MODELS[0].id;
+  var found = false;
+  var html = '';
+  MODELS.forEach(function (m) {
+    if (m.id === cur) found = true;
+    html += '<option value="' + esc(m.id) + '">' + esc(m.label) + '</option>';
+  });
+  if (cur && !found) html += '<option value="' + esc(cur) + '">직접 입력: ' + esc(cur) + '</option>';
+  html += '<option value="' + CUSTOM_MODEL_VALUE + '">✏️ 직접 입력…</option>';
+  dom.modelSelect.innerHTML = html;
+  dom.modelSelect.value = cur;
+  dom.modelSelect.title = cur + ' — ' + modelLabel(cur);
+}
+
+/* ---------------- 메시지 렌더 ---------------- */
+
+function buildActionsHtml(m, lastRegenId) {
+  var parts = [];
+  if (m.role === 'assistant' && m.kind !== 'status') {
+    if (m.id === lastRegenId) {
+      parts.push('<button type="button" data-act="regen" data-id="' + m.id + '">🔄 다시 생성</button>');
+    }
+    var vs = m.variants || [];
+    if (vs.length > 1) {
+      parts.push('<span class="ver-switch"><button type="button" data-act="ver-prev" data-id="' + m.id + '" aria-label="이전 버전">‹</button><span class="ver-label">' +
+        ((m.activeVariant || 0) + 1) + ' / ' + vs.length + '</span><button type="button" data-act="ver-next" data-id="' + m.id + '" aria-label="다음 버전">›</button></span>');
+    }
+  }
+  if (m.id !== lastRegenId && m.role === 'assistant' && m.kind !== 'status') {
+    // 이미 지난 답변은 다시 생성 불가지만 편집·삭제는 가능
+  }
+  parts.push('<button type="button" data-act="edit" data-id="' + m.id + '">✏️ 편집</button>');
+  parts.push('<button type="button" class="act-danger" data-act="delete" data-id="' + m.id + '">🗑️ 삭제</button>');
+  return parts.join('');
+}
+
+function buildMessageHtml(m, lastRegenId) {
+  var isUser = m.role === 'user';
+  var isStatus = m.kind === 'status';
+  var content = (state.streamTargetId === m.id) ? state.streamText : currentContent(m);
+  var editing = state.editingId === m.id;
+  var cls = 'msg ' + (isUser ? 'user' : 'assistant');
+  if (m.kind === 'intro') cls += ' intro';
+  var html = '<article class="' + cls + '" data-msg-id="' + m.id + '">';
+
+  if (editing) {
+    html += '<div class="edit-box"><textarea data-edit-area="' + m.id + '">' + esc(currentContent(m)) + '</textarea>' +
+      '<div class="edit-actions"><button class="btn primary tiny" type="button" data-act="save-edit" data-id="' + m.id + '">저장</button>' +
+      '<button class="btn tiny" type="button" data-act="cancel-edit">취소</button></div></div>';
+  } else if (isStatus) {
+    html += '<pre class="status-box">' + esc(content) + '</pre>';
+  } else if (isUser) {
+    html += '<div class="bubble">' + renderNarrative(content) + '</div>';
+  } else {
+    html += '<div class="msg-content">' + renderNarrative(content);
+    if (state.streamTargetId === m.id) html += '<span class="stream-caret"></span>';
+    html += '</div>';
+  }
+
+  if (m.truncated && !isStatus) {
+    if (m.id === lastRegenId) {
+      html += '<div class="trunc-note">원본에서 10초 제한으로 중간에 끊긴 답변이에요. <b>🔄 다시 생성</b>으로 이어서 받아 보세요.</div>';
+    } else {
+      html += '<div class="trunc-note">원본에서 10초 제한으로 중간에 끊긴 답변 기록이에요.</div>';
+    }
+  }
+
+  var metaParts = [];
+  if (!isUser && !isStatus && m.model) metaParts.push(modelLabel(m.model));
+  var av = activeVariant(m);
+  if (av && av.completionTokens) metaParts.push(av.completionTokens + ' tok');
+  if (av && av.costUsd != null) metaParts.push('$' + Number(av.costUsd).toFixed(4));
+
+  html += '<div class="msg-foot"><span class="msg-meta">' + esc(metaParts.join(' · ')) + '</span>';
+  if (!isStatus) {
+    html += '<button class="dots" type="button" data-act="toggle-actions" data-id="' + m.id + '" aria-label="메시지 메뉴">⋯</button>';
+  }
+  html += '</div>';
+
+  if (!isStatus) {
+    var actions = buildActionsHtml(m, lastRegenId);
+    if (actions) {
+      var openCls = (state.openActionsId === m.id) ? ' open' : '';
+      html += '<div class="msg-actions' + openCls + '">' + actions + '</div>';
+    }
+  }
+
+  html += '</article>';
+  return html;
+}
+
+function renderMessages() {
+  if (!dom.messages) return;
+  var lastRegenId = lastRegenerableId();
+
+  var html = '';
+  for (var i = 0; i < state.messages.length; i++) {
+    var m = state.messages[i];
+    if (m.kind === 'chat' && !currentContent(m).trim() && state.streamTargetId !== m.id) continue;
+    if (state.editingId === m.id) {
+      // 편집 중인 메시지는 내용이 비어도 보여 준다
+    }
+    html += buildMessageHtml(m, lastRegenId);
+  }
+  dom.messages.innerHTML = html;
+
+  if (dom.btnLoadOlder) {
+    dom.btnLoadOlder.hidden = !state.hasOlder;
+  }
+
+  if (state.editingId != null) {
+    requestAnimationFrame(function () {
+      var ta = dom.messages.querySelector('[data-edit-area="' + state.editingId + '"]');
+      if (ta) {
+        ta.focus();
+        try { ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) {}
+      }
+    });
+  }
+}
+
+function renderAll() {
+  renderModelSelect();
+  if (state.scenario) {
+    document.title = (state.scenario.title || '스토리 스튜디오') + ' · 스토리 스튜디오';
+  } else {
+    document.title = '스토리 스튜디오';
+  }
+  renderMessages();
+  renderSuggest();
+  updateBusyUI();
+  updateMemBadge();
+}
+
+var streamRaf = null;
+function scheduleStreamRender() {
+  if (streamRaf) return;
+  streamRaf = requestAnimationFrame(function () {
+    streamRaf = null;
+    updateStreamDom();
+  });
+}
+
+function updateStreamDom() {
+  var id = state.streamTargetId;
+  if (id == null) return;
+  var el = dom.messages.querySelector('[data-msg-id="' + id + '"] .msg-content');
+  if (!el) return;
+  var stick = isNearBottom();
+  el.innerHTML = renderNarrative(state.streamText) + '<span class="stream-caret"></span>';
+  if (stick) scrollToBottom();
+}
+
+function isNearBottom() {
+  if (!dom.story) return true;
+  return (dom.story.scrollHeight - dom.story.scrollTop - dom.story.clientHeight) < 160;
+}
+
+function scrollToBottom(force) {
+  if (!dom.story) return;
+  if (force || isNearBottom()) {
+    dom.story.scrollTop = dom.story.scrollHeight;
+  }
+}
+
+/* ---------------- 상태 표시 · 토스트 ---------------- */
+
+var statusLockCount = 0;
+
+function showStatus(text) {
+  if (!dom.statusBar) return;
+  dom.statusBar.hidden = false;
+  dom.statusText.textContent = text || '';
+}
+
+function hideStatus(force) {
+  if (!dom.statusBar) return;
+  if (!force && state.summarizing) return;
+  dom.statusBar.hidden = true;
+  dom.statusText.textContent = '';
+}
+
+function showToast(message, type, ms) {
+  if (!dom.toastWrap) return;
+  var el = document.createElement('div');
+  el.className = 'toast' + (type ? ' ' + type : '');
+  el.textContent = message;
+  dom.toastWrap.appendChild(el);
+  setTimeout(function () {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity .3s';
+    setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 320);
+  }, ms || 2600);
+}
+
+function updateBusyUI() {
+  if (!dom.btnSend) return;
+  var generating = state.busy || state.streaming;
+  dom.btnSend.hidden = generating;
+  dom.btnStop.hidden = !state.streaming;
+  dom.btnSend.disabled = generating || state.summarizing;
+  dom.btnSuggest.disabled = generating || state.summarizing || state.suggestLoading;
+  dom.btnSummarize.disabled = state.summarizing || generating;
+}
+
+function updateMemBadge() {
+  if (!dom.memDot) return;
+  var pending = pendingTurns();
+  var dot = state.summarizing || pending >= 8;
+  dom.memDot.hidden = !dot;
+  if (dom.memPending) {
+    if (state.summarizing) dom.memPending.textContent = '기억 정리 중…';
+    else if (pending > 0) dom.memPending.textContent = '미정리 ' + pending + '턴';
+    else dom.memPending.textContent = '';
+  }
+}
+
+/* ---------------- 시트 열기/닫기 ---------------- */
+
+function openSheet(id) {
+  var el = dom[id];
+  if (!el) return;
+  el.classList.add('open');
+  el.setAttribute('aria-hidden', 'false');
+}
+
+function closeSheet(id) {
+  var el = dom[id];
+  if (!el) return;
+  el.classList.remove('open');
+  el.setAttribute('aria-hidden', 'true');
+}
+
+function openSettings() {
+  fillSettingsForm();
+  openSheet('settingsSheet');
+}
+
+function fillSettingsForm() {
+  if (!dom.setApiKey) return;
+  dom.setApiKey.value = state.settings.apiKey || '';
+  dom.keyStatus.textContent = (state.settings.apiKey && state.settings.apiKey.trim()) ? '✅ 저장됨' : '아직 키가 없어요';
+  dom.setTemperature.value = state.settings.temperature != null ? state.settings.temperature : 1;
+  dom.tempValue.textContent = Number(dom.setTemperature.value).toFixed(2);
+  dom.setMaxTokens.value = state.settings.maxTokens || 2200;
+  dom.setReasoningMode.value = state.settings.reasoningMode || 'auto';
+  dom.setReasoningExclude.checked = state.settings.reasoningExclude !== false;
+  dom.setHistoryWindow.value = state.settings.historyWindow || 24;
+  dom.setLengthGuideOn.checked = state.settings.lengthGuideOn !== false;
+  dom.setLengthGuideText.value = state.settings.lengthGuideText || DEFAULT_LENGTH_GUIDE;
+  dom.lengthGuideField.style.opacity = dom.setLengthGuideOn.checked ? '' : '0.55';
+
+  var sc = state.scenario || {};
+  dom.scnTitle.value = sc.title || '';
+  dom.scnSubtitle.value = sc.subtitle || '';
+  dom.scnSystemPrompt.value = sc.systemPrompt || '';
+  dom.scnPersonaText.value = (sc.persona && sc.persona.text) || '';
+  dom.scnCoreRules.value = sc.coreRules || DEFAULT_CORE_RULES;
+  dom.scnGenerationHints.value = sc.generationHints || DEFAULT_GENERATION_HINTS;
+}
+
+function openMemory() {
+  state.memTab = state.memTab || 'world';
+  updateMemBadge();
+  renderMemoryTab();
+  openSheet('memorySheet');
+}
+
+/* ---------------- 모달 ---------------- */
+
+function openModal(opts) {
+  dom.modalTitle.textContent = opts.title || '';
+  dom.modalMsg.textContent = opts.message || '';
+  dom.modalInputRow.hidden = !opts.isPrompt;
+  dom.modalOk.classList.toggle('primary', !opts.danger);
+  dom.modalOk.classList.toggle('danger-ghost', !!opts.danger);
+  dom.modalOk.textContent = opts.okLabel || '확인';
+  if (opts.isPrompt) {
+    dom.modalInput.placeholder = opts.placeholder || '';
+    dom.modalInput.value = opts.value || '';
+  }
+  dom.modal.hidden = false;
+  var closed = false;
+  state.modal = {
+    isPrompt: !!opts.isPrompt,
+    finish: function (v) {
+      if (closed) return;
+      closed = true;
+      dom.modal.hidden = true;
+      state.modal = null;
+      opts.resolve(v);
+    }
+  };
+  setTimeout(function () {
+    if (opts.isPrompt) dom.modalInput.focus();
+    else dom.modalOk.focus();
+  }, 30);
+}
+
+function confirmModal(title, message, okLabel, danger) {
+  return new Promise(function (resolve) {
+    openModal({ title: title, message: message, okLabel: okLabel, danger: danger, isPrompt: false, resolve: resolve });
+  });
+}
+
+function promptModal(title, message, placeholder, value) {
+  return new Promise(function (resolve) {
+    openModal({ title: title, message: message, placeholder: placeholder, value: value, okLabel: '확인', isPrompt: true, resolve: resolve });
+  });
+}
+
+/* ---------------- API 키 확인 ---------------- */
+
+function ensureApiKey() {
+  if (state.settings.apiKey && state.settings.apiKey.trim()) return true;
+  showToast('먼저 ☰ 설정에서 OpenRouter API 키를 넣어 주세요.', 'error', 3500);
+  openSettings();
+  setTimeout(function () { if (dom.setApiKey) dom.setApiKey.focus(); }, 350);
+  return false;
+}
+
+/* ---------------- OpenRouter 호출 ---------------- */
+
+function buildHeaders() {
+  var referer = 'https://archblue0317-png.github.io/';
+  try {
+    if (window.location && /^https?:/.test(window.location.protocol)) referer = window.location.origin + '/';
+  } catch (e) {}
+  return {
+    'Authorization': 'Bearer ' + String(state.settings.apiKey || '').trim(),
+    'Content-Type': 'application/json',
+    'HTTP-Referer': referer,
+    'X-Title': 'My Story Studio'
+  };
+}
+
+async function apiErrorFromResponse(res) {
+  var detail = '';
+  try {
+    var t = await res.text();
+    try {
+      var j = JSON.parse(t);
+      detail = (j && j.error && (j.error.message || j.error)) || (j && j.message) || t;
+    } catch (e) { detail = t; }
+  } catch (e2) {}
+  if (typeof detail === 'object') detail = JSON.stringify(detail);
+  detail = String(detail || '').slice(0, 300);
+  var msg = 'API 오류 (' + res.status + ')';
+  if (res.status === 401) msg = 'API 키가 올바르지 않아요. ☰ 설정에서 OpenRouter 키를 확인해 주세요.';
+  else if (res.status === 402) msg = 'OpenRouter 크레딧이 부족해요. 충전 후 다시 시도해 주세요.';
+  else if (res.status === 404) msg = '선택한 모델을 찾을 수 없어요. 모델 이름을 확인해 주세요.';
+  else if (res.status === 429) msg = '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.';
+  else if (res.status >= 500) msg = 'OpenRouter 서버가 잠시 불안정해요. 잠시 후 다시 시도해 주세요.';
+  var err = new Error(msg + (detail ? ' — ' + detail : ''));
+  err.status = res.status;
+  err.detail = detail;
+  return err;
+}
+
+function handleSSELine(line, onDelta, onUsage) {
+  var t = String(line || '').trim();
+  if (!t || t.charAt(0) === ':') return;
+  if (t.indexOf('data:') !== 0) return;
+  var data = t.slice(5).trim();
+  if (!data || data === '[DONE]') return;
+  var obj;
+  try { obj = JSON.parse(data); } catch (e) { return; }
+  if (obj && obj.error) {
+    var em = (obj.error && obj.error.message) || String(obj.error);
+    throw new Error('OpenRouter 스트리밍 오류: ' + em);
+  }
+  if (obj && obj.usage && onUsage) onUsage(obj.usage);
+  var ch = obj && obj.choices && obj.choices[0];
+  if (!ch) return;
+  var delta = ch.delta || {};
+  if (typeof delta.content === 'string' && delta.content.length) onDelta(delta.content);
+}
+
+async function readSSE(res, onDelta, onUsage) {
+  var reader = res.body.getReader();
+  var decoder = new TextDecoder('utf-8');
+  var buffer = '';
+  while (true) {
+    var chunk = await reader.read();
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    var idx;
+    while ((idx = buffer.indexOf('\n')) >= 0) {
+      var line = buffer.slice(0, idx).replace(/\r$/, '');
+      buffer = buffer.slice(idx + 1);
+      handleSSELine(line, onDelta, onUsage);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) handleSSELine(buffer, onDelta, onUsage);
+}
+
+async function callOnce(messages, opts) {
+  opts = opts || {};
+  if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
+    throw new Error('OpenRouter API 키가 필요해요. ☰ 설정에서 입력해 주세요.');
+  }
+  var payload = buildPayload(state.settings.model, messages, {
+    temperature: opts.temperature != null ? opts.temperature : state.settings.temperature,
+    maxTokens: opts.maxTokens != null ? opts.maxTokens : state.settings.maxTokens,
+    reasoningMode: opts.reasoningMode != null ? opts.reasoningMode : state.settings.reasoningMode,
+    reasoningExclude: opts.reasoningExclude != null ? opts.reasoningExclude : state.settings.reasoningExclude,
+    stream: false
+  });
+  var res;
+  try {
+    res = await fetch(OPENROUTER_URL, { method: 'POST', headers: buildHeaders(), body: JSON.stringify(payload) });
+  } catch (e) {
+    throw new Error('네트워크에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.');
+  }
+  if (!res.ok) throw await apiErrorFromResponse(res);
+  var data = await res.json();
+  if (data && data.error) throw new Error(data.error.message || String(data.error));
+  var msg = data && data.choices && data.choices[0] && data.choices[0].message;
+  return { content: (msg && msg.content) || '', usage: data && data.usage ? data.usage : null, raw: data };
+}
+
+/* ---------------- 컨텍스트 조립 ---------------- */
+
+function buildContext(targetMsg) {
+  var settings = state.settings;
+  var list = state.messages.slice().sort(function (a, b) { return a.id - b.id; });
+  var introParts = [];
+  var history = [];
+  for (var i = 0; i < list.length; i++) {
+    var m = list[i];
+    if (m.id === targetMsg.id) continue;
+    if (m.kind === 'status') continue;
+    var c = currentContent(m);
+    if (!c || !c.trim()) continue;
+    if (m.kind === 'intro') { introParts.push(c); continue; }
+    if (m.role !== 'user' && m.role !== 'assistant') continue;
+    history.push({ role: m.role, content: c });
+  }
+  var win = Math.max(4, parseInt(settings.historyWindow, 10) || 24);
+  if (history.length > win) history = history.slice(-win);
+
+  while (history.length && history[0].role === 'assistant') {
+    introParts.push(history.shift().content);
+  }
+  history = normalizeAlternation(history);
+
+  var lastUserText = '';
+  for (var j = history.length - 1; j >= 0; j--) {
+    if (history[j].role === 'user') { lastUserText = history[j].content; break; }
+  }
+  var recentForQuery = history.slice(-4).map(function (x) { return x.content.slice(0, 600); });
+  var queryText = (lastUserText || '') + '\n' + recentForQuery.join('\n');
+
+  var currentTurn = maxTurn();
+  var activeEvents = (state.memory.events || []).filter(function (e) { return e.active !== 0; }).slice().sort(function (a, b) {
+    return ((a.turnNum || 0) - (b.turnNum || 0)) || ((a.id || 0) - (b.id || 0));
+  });
+  var recentEventIds = {};
+  activeEvents.slice(-10).forEach(function (e) { recentEventIds[e.id] = true; });
+
+  var related = retrieveRelevant(queryText, state.memory, currentTurn, recentEventIds);
+  var introText = introParts.join('\n\n');
+  var system = buildSystemPrompt(state.scenario, settings, state.memory, related, introText);
+
+  var msgs = [{ role: 'system', content: system }];
+  for (var k = 0; k < history.length; k++) msgs.push(history[k]);
+  return msgs;
+}
+
+/* ---------------- 전송 · 스트리밍 ---------------- */
+
+function updatePreviewFromPartial() {}
+
+async function persistPartial(targetMsg, acc) {
+  targetMsg.content = acc;
+  try { await dbPut('messages', targetMsg); } catch (e) {}
+}
+
+async function runStream(targetMsg, mode, turn) {
+  var controller = new AbortController();
+  state.controller = controller;
+  state.busy = true;
+  state.streaming = true;
+  state.streamTargetId = targetMsg.id;
+  state.streamText = '';
+  updateBusyUI();
+  renderMessages();
+  scrollToBottom(true);
+  showStatus((mode === 'send' ? '생성 중… (' : '다시 생성 중… (') + modelLabel(state.settings.model) + ')');
+
+  var startModel = state.settings.model;
+  var acc = '';
+  var usage = null;
+  var streamError = null;
+  var stopped = false;
+  var persistTimer = null;
+
+  try {
+    var llmMessages = buildContext(targetMsg);
+    var payload = buildPayload(startModel, llmMessages, {
+      temperature: state.settings.temperature,
+      maxTokens: state.settings.maxTokens,
+      reasoningMode: state.settings.reasoningMode,
+      reasoningExclude: state.settings.reasoningExclude,
+      stream: true
+    });
+    var res;
+    try {
+      res = await fetch(OPENROUTER_URL, { method: 'POST', headers: buildHeaders(), body: JSON.stringify(payload), signal: controller.signal });
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw e;
+      throw new Error('네트워크에 연결하지 못했어요. 인터넷 연결을 확인해 주세요.');
+    }
+    if (!res.ok) throw await apiErrorFromResponse(res);
+    if (!res.body) throw new Error('이 브라우저에서는 스트리밍 응답을 읽을 수 없어요.');
+    await readSSE(res, function (delta) {
+      acc += delta;
+      state.streamText = acc;
+      scheduleStreamRender();
+      if (mode === 'send' && !persistTimer) {
+        persistTimer = setTimeout(function () {
+          persistTimer = null;
+          persistPartial(targetMsg, acc);
+        }, 800);
+      }
+    }, function (u) { usage = u; });
+  } catch (err) {
+    if (err && err.name === 'AbortError') stopped = true;
+    else streamError = err;
+  } finally {
+    if (persistTimer) { clearTimeout(persistTimer); persistTimer = null; }
+    state.controller = null;
+    state.streaming = false;
+
+    var newVariant = { content: acc, model: startModel, createdAt: nowIso() };
+    if (usage) {
+      if (usage.prompt_tokens != null) newVariant.promptTokens = usage.prompt_tokens;
+      if (usage.completion_tokens != null) newVariant.completionTokens = usage.completion_tokens;
+      if (usage.cost != null) newVariant.costUsd = usage.cost;
+    }
+
+    try {
+      if (mode === 'send') {
+        if (acc.trim()) {
+          targetMsg.variants = [newVariant];
+          targetMsg.activeVariant = 0;
+          targetMsg.content = newVariant.content;
+          targetMsg.model = startModel;
+          targetMsg.truncated = false;
+          targetMsg.createdAt = newVariant.createdAt;
+          await dbPut('messages', targetMsg);
+        } else {
+          await dbDelete('messages', targetMsg.id);
+          state.messages = state.messages.filter(function (x) { return x.id !== targetMsg.id; });
+        }
+      } else {
+        if (acc.trim()) {
+          if (!Array.isArray(targetMsg.variants) || !targetMsg.variants.length) {
+            targetMsg.variants = [{ content: targetMsg.content || '', model: targetMsg.model || null, createdAt: targetMsg.createdAt || '' }];
+          }
+          targetMsg.variants.push(newVariant);
+          targetMsg.activeVariant = targetMsg.variants.length - 1;
+          targetMsg.content = newVariant.content;
+          targetMsg.model = startModel;
+          targetMsg.truncated = false;
+          await dbPut('messages', targetMsg);
+          state.openActionsId = targetMsg.id;
+        }
+      }
+    } catch (e) {
+      console.error('메시지 저장 실패', e);
+    }
+
+    state.streamTargetId = null;
+    state.streamText = '';
+    state.busy = false;
+    hideStatus();
+    updateBusyUI();
+    renderMessages();
+    if (mode === 'send' && acc.trim()) scrollToBottom(true);
+
+    if (streamError) {
+      var prefix = (mode === 'send' && acc.trim()) ? '중간에 끊겼지만 받은 부분은 저장했어요. ' : '';
+      showToast(prefix + (streamError.message || String(streamError)), 'error', 5200);
+    } else if (stopped) {
+      showToast(acc.trim() ? '⏹ 정지했어요. 받은 부분까지 저장했습니다.' : '생성을 멈췄어요.', '', 2200);
+    }
+
+    touchScenario();
+    if (mode === 'send' && acc.trim() && !streamError) {
+      maybeAutoSummarize();
+    }
+  }
+}
+
+function touchScenario() {
+  if (!state.scenario) return;
+  state.scenario.updatedAt = nowIso();
+  dbPut('scenarios', state.scenario).catch(function () {});
+}
+
+async function sendMessage(text) {
+  if (state.busy || state.streaming || state.summarizing) return;
+  state.busy = true;
+  state.editingId = null;
+  updateBusyUI();
+
+  var turn = nextTurnForSend();
+  var ts = nowIso();
+  var model = state.settings.model;
+
+  var userMsg = {
+    scenarioId: SCENARIO_ID, turnNum: turn, role: 'user', content: text, model: model,
+    createdAt: ts, kind: 'chat',
+    variants: [{ content: text, model: model, createdAt: ts }], activeVariant: 0
+  };
+  try {
+    userMsg.id = await dbAdd('messages', userMsg);
+  } catch (e) {
+    state.busy = false; updateBusyUI();
+    showToast('메시지를 저장하지 못했어요: ' + (e.message || e), 'error');
+    return;
+  }
+  state.messages.push(userMsg);
+
+  var asstMsg = {
+    scenarioId: SCENARIO_ID, turnNum: turn, role: 'assistant', content: '', model: model,
+    createdAt: ts, kind: 'chat', variants: [], activeVariant: 0
+  };
+  try {
+    asstMsg.id = await dbAdd('messages', asstMsg);
+  } catch (e2) {
+    state.busy = false; updateBusyUI();
+    showToast('메시지를 저장하지 못했어요: ' + (e2.message || e2), 'error');
+    return;
+  }
+  state.messages.push(asstMsg);
+  state.openActionsId = asstMsg.id;
+  scrollToBottom(true);
+
+  await runStream(asstMsg, 'send', turn);
+}
+
+async function onSendClick() {
+  if (state.busy || state.streaming) return;
+  if (state.summarizing) { showToast('기억 정리를 마친 뒤에 보내 주세요.'); return; }
+  var text = dom.input.value.trim();
+  if (!text) return;
+  if (text === '/상태') {
+    dom.input.value = '';
+    autoGrowInput();
+    await addStatusExchange();
+    return;
+  }
+  if (!ensureApiKey()) return;
+  dom.input.value = '';
+  autoGrowInput();
+  clearSuggestions();
+  sendMessage(text).catch(function (e) {
+    state.busy = false; state.streaming = false; updateBusyUI();
+    showToast(e.message || String(e), 'error', 5000);
+  });
+}
+
+function stopStreaming() {
+  if (state.controller) {
+    try { state.controller.abort(); } catch (e) {}
+  }
+}
+
+function onInputKeydown(e) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    if (state.isCoarse) return; // 모바일에서는 Enter는 줄바꿈, ➤ 버튼으로 전송
+    e.preventDefault();
+    onSendClick();
+  }
+}
+
+function autoGrowInput() {
+  if (!dom.input) return;
+  dom.input.style.height = 'auto';
+  var h = Math.min(dom.input.scrollHeight, 150);
+  dom.input.style.height = Math.max(24, h) + 'px';
+}
+
+function insertActionMark() {
+  var ta = dom.input;
+  if (!ta) return;
+  var start = ta.selectionStart == null ? ta.value.length : ta.selectionStart;
+  var end = ta.selectionEnd == null ? ta.value.length : ta.selectionEnd;
+  var val = ta.value;
+  var selected = val.slice(start, end);
+  var insert = '*' + selected + '*';
+  ta.value = val.slice(0, start) + insert + val.slice(end);
+  var caret = selected ? (start + insert.length) : (start + 1);
+  try { ta.setSelectionRange(caret, caret); } catch (e) {}
+  ta.focus();
+  autoGrowInput();
+}
+
+/* ---------------- 메시지 액션 ---------------- */
+
+async function saveEdit(id) {
+  var ta = dom.messages.querySelector('[data-edit-area="' + id + '"]');
+  if (!ta) return;
+  var val = ta.value;
+  var m = findMessage(id);
+  if (!m) return;
+  if (!Array.isArray(m.variants) || !m.variants.length) {
+    m.variants = [{ content: m.content || '', model: m.model || null, createdAt: m.createdAt || '' }];
+  }
+  var idx = Math.min(Math.max(m.activeVariant || 0, 0), m.variants.length - 1);
+  m.variants[idx].content = val;
+  m.variants[idx].editedAt = nowIso();
+  m.content = val;
+  if (m.role === 'assistant') m.truncated = false;
+  try {
+    await dbPut('messages', m);
+  } catch (e) {
+    showToast('수정 내용을 저장하지 못했어요.', 'error');
+    return;
+  }
+  state.editingId = null;
+  renderMessages();
+  showToast('수정했어요.', 'ok', 1400);
+}
+
+async function switchVariant(id, delta) {
+  var m = findMessage(id);
+  if (!m || !Array.isArray(m.variants) || m.variants.length < 2) return;
+  var n = m.variants.length;
+  var cur = m.activeVariant || 0;
+  var next = ((cur + delta) % n + n) % n;
+  m.activeVariant = next;
+  m.content = m.variants[next].content;
+  if (m.variants[next].model) m.model = m.variants[next].model;
+  try { await dbPut('messages', m); } catch (e) {}
+  renderMessages();
+  showToast('버전 ' + (next + 1) + ' / ' + n, '', 1200);
+}
+
+async function deleteMessageFlow(id) {
+  var m = findMessage(id);
+  if (!m) return;
+  var who = m.role === 'user' ? '내 메시지' : '이 답변';
+  var ok = await confirmModal('메시지 삭제', who + '을(를) 삭제할까요?\n삭제하면 되돌릴 수 없어요.', '삭제', true);
+  if (!ok) return;
+  try {
+    await dbDelete('messages', id);
+  } catch (e) {
+    showToast('삭제하지 못했어요.', 'error');
+    return;
+  }
+  state.messages = state.messages.filter(function (x) { return x.id !== id; });
+  if (state.editingId === id) state.editingId = null;
+  if (state.openActionsId === id) state.openActionsId = lastRegenerableId();
+  renderMessages();
+  updateMemBadge();
+  showToast('삭제했어요.', '', 1400);
+}
+
+async function regenerateMessage(id) {
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝나거나 정지한 뒤에 다시 시도해 주세요.');
+    return;
+  }
+  if (!ensureApiKey()) return;
+  if (lastRegenerableId() !== id) {
+    showToast('가장 최근 답변만 다시 생성할 수 있어요.');
+    return;
+  }
+  var m = findMessage(id);
+  if (!m) return;
+  state.busy = true;
+  state.streaming = true;
+  state.editingId = null;
+  state.openActionsId = id;
+  updateBusyUI();
+  await runStream(m, 'regenerate', m.turnNum || maxTurn());
+}
+
+function onMessagesClick(e) {
+  var btn = e.target.closest ? e.target.closest('[data-act]') : null;
+  if (!btn) return;
+  var act = btn.getAttribute('data-act');
+  var id = parseInt(btn.getAttribute('data-id'), 10);
+  if (isNaN(id)) id = null;
+  if (act === 'toggle-actions') {
+    state.openActionsId = (state.openActionsId === id) ? null : id;
+    renderMessages();
+  } else if (act === 'edit') {
+    state.editingId = id;
+    state.openActionsId = id;
+    renderMessages();
+  } else if (act === 'cancel-edit') {
+    state.editingId = null;
+    renderMessages();
+  } else if (act === 'save-edit') {
+    saveEdit(id);
+  } else if (act === 'delete') {
+    deleteMessageFlow(id);
+  } else if (act === 'regen') {
+    regenerateMessage(id);
+  } else if (act === 'ver-prev') {
+    switchVariant(id, -1);
+  } else if (act === 'ver-next') {
+    switchVariant(id, 1);
+  }
+}
+
+/* ---------------- /상태 명령 ---------------- */
+
+async function addStatusExchange() {
+  var text = buildStatusReport(state.scenario, state.memory);
+  var turn = maxTurn();
+  var ts = nowIso();
+  var u = {
+    scenarioId: SCENARIO_ID, turnNum: turn, role: 'user', content: '/상태', model: '/상태',
+    kind: 'status', createdAt: ts,
+    variants: [{ content: '/상태', model: '/상태', createdAt: ts }], activeVariant: 0
+  };
+  var a = {
+    scenarioId: SCENARIO_ID, turnNum: turn, role: 'assistant', content: text, model: '/상태',
+    kind: 'status', createdAt: ts,
+    variants: [{ content: text, model: '/상태', createdAt: ts }], activeVariant: 0
+  };
+  try {
+    u.id = await dbAdd('messages', u);
+    a.id = await dbAdd('messages', a);
+  } catch (e) {
+    showToast('상태 메시지를 저장하지 못했어요.', 'error');
+    return;
+  }
+  state.messages.push(u);
+  state.messages.push(a);
+  renderMessages();
+  scrollToBottom(true);
+}
+
+/* ---------------- 💡 추천 대답 ---------------- */
+
+function clearSuggestions() {
+  state.suggestions = [];
+  state.suggestLoading = false;
+  renderSuggest();
+  updateBusyUI();
+}
+
+function renderSuggest() {
+  if (!dom.suggestBar) return;
+  if (!state.suggestLoading && (!state.suggestions || !state.suggestions.length)) {
+    dom.suggestBar.hidden = true;
+    dom.suggestBar.innerHTML = '';
+    if (dom.btnSuggest) dom.btnSuggest.classList.remove('active');
+    return;
+  }
+  dom.suggestBar.hidden = false;
+  if (dom.btnSuggest) dom.btnSuggest.classList.toggle('active', true);
+  var html = '<div class="suggest-head"><span>💡 추천 대답' + (state.suggestLoading ? ' · 만드는 중…' : ' — 눌러서 입력창에 넣기') + '</span>' +
+    '<button type="button" data-sug-close="1" aria-label="추천 닫기">✕</button></div>';
+  if (state.suggestLoading) {
+    html += '<button class="suggest-item" type="button" disabled>💡 추천 대답을 만들고 있어요…</button>';
+  } else {
+    for (var i = 0; i < state.suggestions.length; i++) {
+      html += '<button class="suggest-item" type="button" data-sug-index="' + i + '">' + esc(state.suggestions[i]) + '</button>';
+    }
+  }
+  dom.suggestBar.innerHTML = html;
+}
+
+function onSuggestBarClick(e) {
+  var close = e.target.closest ? e.target.closest('[data-sug-close]') : null;
+  if (close) { clearSuggestions(); return; }
+  var item = e.target.closest ? e.target.closest('[data-sug-index]') : null;
+  if (!item) return;
+  var idx = parseInt(item.getAttribute('data-sug-index'), 10);
+  if (isNaN(idx) || !state.suggestions[idx]) return;
+  dom.input.value = state.suggestions[idx];
+  clearSuggestions();
+  dom.input.focus();
+  autoGrowInput();
+  try { dom.input.setSelectionRange(dom.input.value.length, dom.input.value.length); } catch (err) {}
+}
+
+function buildSuggestPrompt() {
+  var sc = state.scenario || {};
+  var w = sc.world || {};
+  var recent = state.messages.filter(function (m) {
+    return m.kind !== 'status' && m.kind !== 'intro' && currentContent(m).trim();
+  }).slice(-6);
+  var conv = recent.map(function (m) {
+    var c = currentContent(m).trim();
+    if (c.length > 900) c = c.slice(0, 900) + '…';
+    return '[' + (m.role === 'user' ? '플레이어' : '진행자') + ']\n' + c;
+  }).join('\n\n') || '(아직 대화 없음 — 첫 장면)';
+  var personaBlock = clip((sc.persona && sc.persona.text) || '', 1800) || '(아직 설정되지 않음 — 특정 외형·성격을 단정하지 말고 플레이어의 행동·대사만 쓴다.)';
+  var worldBlock = '- 날짜: ' + (w.date_str || '—') + '\n- 시간: ' + (w.time_str || '—') + '\n- 장소: ' + (w.location || '—') +
+    '\n- 기숙사/소속: ' + (w.dormitory || '—') + '\n- 소지품: ' + (w.inventory || '—') + '\n- 금고: ' + (w.vault_contents || '—') +
+    '\n- 바꾼 과거와 결과: ' + (w.changed_past || '—') + '\n- 미스터리 단서: ' + (w.mystery_clues || '—');
+  var head = (sc.title || '') + (sc.subtitle ? (' — ' + sc.subtitle) : '');
+  var setting = clip(sc.systemPrompt || '', 1600);
+  var userNote = String(sc.userNote || '').trim();
+  return '[시나리오]\n' + head +
+    (setting ? ('\n\n[시나리오 세계관 요약]\n' + setting) : '') +
+    '\n\n[플레이어 페르소나]\n' + personaBlock +
+    (userNote ? ('\n\n[플레이어 고정 노트]\n' + clip(userNote, 800)) : '') +
+    '\n\n[현재 세계 상태]\n' + worldBlock +
+    '\n\n[최근 대화 — 오래된 순]\n' + conv;
+}
+
+async function onSuggestClick() {
+  if (state.suggestLoading) return;
+  if (state.busy || state.streaming) {
+    showToast('지금 생성 중이에요. 끝난 뒤에 추천을 받아 보세요.');
+    return;
+  }
+  if (state.summarizing) {
+    showToast('기억 정리를 마친 뒤에 추천을 받아 보세요.');
+    return;
+  }
+  if (!ensureApiKey()) return;
+  state.suggestLoading = true;
+  state.suggestions = [];
+  renderSuggest();
+  updateBusyUI();
+  try {
+    var res = await callOnce(
+      [{ role: 'system', content: SUGGEST_PROMPT }, { role: 'user', content: buildSuggestPrompt() }],
+      { temperature: 0.9, maxTokens: 600, reasoningMode: 'auto', reasoningExclude: true }
+    );
+    var list = parseSuggestions(res.content || '');
+    if (!list.length) throw new Error('추천 대답을 해석하지 못했어요. 다시 시도해 주세요.');
+    state.suggestions = list.slice(0, 3);
+  } catch (e) {
+    showToast(e.message || String(e), 'error', 4500);
+    state.suggestions = [];
+  } finally {
+    state.suggestLoading = false;
+    renderSuggest();
+    updateBusyUI();
+  }
+}
+
+/* ---------------- 장편 기억 엔진: 8턴 자동 요약 / 수동 정리 ---------------- */
+
+function maybeAutoSummarize() {
+  if (!state.scenario || state.summarizing) return;
+  if (pendingTurns() >= 8) {
+    summarizePending(false);
+  }
+  updateMemBadge();
+}
+
+async function summarizePending(manual) {
+  if (state.summarizing) {
+    if (manual) showToast('이미 기억을 정리하고 있어요.');
+    return;
+  }
+  if (state.busy || state.streaming) {
+    if (manual) showToast('생성이 끝난 뒤에 기억을 정리할 수 있어요.');
+    return;
+  }
+  if (!ensureApiKey()) return;
+  if (!state.scenario) return;
+
+  state.summarizing = true;
+  if (manual) showToast('🧠 기억을 정리하고 있어요…', '', 1600);
+  updateBusyUI();
+  updateMemBadge();
+  var summarizedAny = false;
+  var guard = 0;
+  try {
+    while (guard++ < 60) {
+      var all = await getAllMessages(SCENARIO_ID);
+      var lastSum = state.scenario.lastSummarizedTurn || 0;
+      var fresh = all.filter(function (m) {
+        return m.kind !== 'status' && m.kind !== 'intro' && (m.turnNum || 0) > lastSum && (m.turnNum || 0) > 0 && currentContent(m).trim();
+      });
+      var turns = [];
+      fresh.forEach(function (m) { if (turns.indexOf(m.turnNum) === -1) turns.push(m.turnNum); });
+      turns.sort(function (a, b) { return a - b; });
+      if (!turns.length) {
+        if (manual && !summarizedAny) showToast('정리할 새 대화가 없어요.', '');
+        break;
+      }
+      var chunkTurns = turns.slice(0, 4);
+      var chunkMsgs = fresh.filter(function (m) { return chunkTurns.indexOf(m.turnNum) !== -1; });
+      showStatus('🧠 기억 정리 중… ' + chunkTurns[0] + '–' + chunkTurns[chunkTurns.length - 1] + '턴');
+      await summarizeChunk(chunkMsgs, chunkTurns);
+      summarizedAny = true;
+      await loadMemory();
+      if (dom.memorySheet && dom.memorySheet.classList.contains('open')) renderMemoryTab();
+      updateMemBadge();
+    }
+    if (summarizedAny) showToast('🧠 기억을 정리했어요.', 'ok', 2000);
+  } catch (e) {
+    console.error(e);
+    showToast('기억 정리 실패: ' + (e.message || String(e)), 'error', 5200);
+  } finally {
+    state.summarizing = false;
+    hideStatus(true);
+    updateBusyUI();
+    updateMemBadge();
+    if (dom.memorySheet && dom.memorySheet.classList.contains('open')) renderMemoryTab();
+  }
+}
+
+async function summarizeChunk(chunkMsgs, chunkTurns) {
+  var summariesAll = (state.memory.summaries || []).slice().sort(function (a, b) {
+    return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
+  });
+  var chronicleBatch = summariesAll.length >= 10 ? summariesAll.slice(0, 5) : [];
+  var summariesRecent = summariesAll.slice(-5);
+
+  var minTurn = chunkTurns[0];
+  var maxTurnChunk = chunkTurns[chunkTurns.length - 1];
+  var turnRange = (minTurn === maxTurnChunk) ? (minTurn + '턴') : (minTurn + '–' + maxTurnChunk + '턴');
+
+  var transcriptLines = chunkMsgs.slice(-24).map(function (m) {
+    var who = m.role === 'user' ? '플레이어' : '진행자';
+    var body = currentContent(m).trim();
+    if (body.length > 900) body = body.slice(0, 900) + '…';
+    return '[' + who + ']\n' + body;
+  });
+  var transcript = transcriptLines.join('\n\n');
+
+  var prior = summariesRecent.map(function (s) { return '[' + (s.turnRange || '') + '] ' + (s.content || ''); }).join('\n\n') || '(없음)';
+
+  var entities = (state.memory.entities || []).filter(function (e) { return e.active !== 0; }).slice(0, 40);
+  var entLines = entities.map(function (e) {
+    return '- id=' + e.id + ' | ' + e.name + ' (' + e.category + ') | 성격/특징: ' + (clip(e.traits, 160) || '-') +
+      ' | 관계성/태도: ' + (clip(e.attitude, 160) || '-') +
+      ' | 알려진 사실: ' + (clip((e.facts || []).join(' ; '), 240) || '-');
+  });
+
+  var fsLines = sortUnresolved(state.memory.foreshadowing).slice(0, 30).map(function (f) {
+    return '- id=' + f.id + ' | T.' + (f.turnNum || 0) + ' | ' + (f.importance || '보통') + ' | ' + (f.title || '') + ' — ' + clip(f.detail, 200);
+  });
+
+  var chronBlock = '';
+  if (chronicleBatch.length) {
+    var cbRange = (chronicleBatch[0].fromTurn || 0) + '–' + (chronicleBatch[chronicleBatch.length - 1].toTurn || maxTurnChunk) + '턴';
+    chronBlock = '\n\n[연대기로 압축할 오래된 요약 — 반드시 chronicle 필드에 하나의 챕터 연대기로 압축하라 (turn_range: "' + cbRange + '")]\n' +
+      chronicleBatch.map(function (s) { return '[' + (s.turnRange || '') + '] ' + (s.content || ''); }).join('\n\n');
+  }
+
+  var userPrompt = '[현재 세계 상태]\n' + JSON.stringify(state.scenario.world || {}, null, 1) +
+    '\n\n[기존 기억 요약]\n' + prior +
+    '\n\n[기존 인물·개체 목록]\n' + (entLines.join('\n') || '(없음)') +
+    '\n\n[미회수 떡밥 목록]\n' + (fsLines.join('\n') || '(없음)') +
+    '\n\n[정리할 대화 (' + turnRange + ')]\n' + transcript +
+    chronBlock;
+
+  var baseMessages = [
+    { role: 'system', content: SUMMARIZER_PROMPT },
+    { role: 'user', content: userPrompt }
+  ];
+
+  var parsed = null;
+  for (var attempt = 0; attempt < 2 && !parsed; attempt++) {
+    var msgsToSend = baseMessages;
+    if (attempt > 0) {
+      msgsToSend = baseMessages.concat([{ role: 'user', content: '방금 응답을 JSON으로 해석하지 못했다. 설명이나 코드 펜스 없이 위 출력 형식의 JSON 객체 하나만 다시 출력하라.' }]);
+    }
+    var res = await callOnce(msgsToSend, { temperature: 0.2, maxTokens: 2600, reasoningMode: 'auto', reasoningExclude: true });
+    parsed = extractJson(res.content || '');
+    if (parsed && typeof parsed !== 'object') parsed = null;
+  }
+  if (!parsed) throw new Error('기억 정리 응답을 해석하지 못했어요. 다시 시도해 주세요.');
+
+  await applySummaryResult(parsed, {
+    minTurn: minTurn, maxTurn: maxTurnChunk, turnRange: turnRange,
+    chronicleBatch: chronicleBatch, chunkMsgs: chunkMsgs
+  });
+}
+
+async function applySummaryResult(parsed, ctx) {
+  var ts = nowIso();
+  var changedWorld = false;
+
+  // 1) world_state
+  var ws = (parsed.world_state && typeof parsed.world_state === 'object') ? parsed.world_state : {};
+  var w = Object.assign({}, state.scenario.world || {});
+  WORLD_FIELDS.forEach(function (f) {
+    if (Object.prototype.hasOwnProperty.call(ws, f)) {
+      var v = String(ws[f] == null ? '' : ws[f]).trim();
+      if (v && v !== w[f]) { w[f] = v.slice(0, 4000); changedWorld = true; }
+    }
+  });
+  if (changedWorld) {
+    state.scenario.world = w;
+    state.scenario.updatedAt = ts;
+    await dbPut('scenarios', state.scenario);
+  }
+
+  // 2) new_events
+  if (Array.isArray(parsed.new_events)) {
+    for (var i = 0; i < parsed.new_events.length && i < 8; i++) {
+      var ev = parsed.new_events[i];
+      var evTitle = '', evDetail = '', evLoc = '', evImp = '보통', evTurn = ctx.maxTurn;
+      if (ev && typeof ev === 'object') {
+        evTitle = String(ev.title || '').trim().slice(0, 160);
+        evDetail = String(ev.detail || '').trim().slice(0, 2000);
+        if (!evTitle && evDetail) evTitle = evDetail.slice(0, 60);
+        if (!evDetail && evTitle) evDetail = evTitle;
+        evLoc = String(ev.location || '').trim().slice(0, 200);
+        evImp = normImportance(ev.importance);
+        if (ev.turn_num != null && ev.turn_num !== '') {
+          var tn = parseInt(ev.turn_num, 10);
+          if (!isNaN(tn) && tn > 0) evTurn = tn;
+        }
+      } else {
+        evDetail = String(ev || '').trim().slice(0, 1000);
+        evTitle = evDetail.slice(0, 80);
+        evLoc = '';
+      }
+      if (!evTitle) continue;
+      var dup = false;
+      for (var a = 0; a < state.memory.events.length; a++) {
+        var e0 = state.memory.events[a];
+        if (e0.active !== 0 && (e0.title === evTitle || e0.detail === evDetail)) { dup = true; break; }
+      }
+      if (dup) continue;
+      var evRec = {
+        scenarioId: SCENARIO_ID, turnNum: evTurn, location: evLoc, importance: evImp,
+        title: evTitle, detail: evDetail, active: 1, createdAt: ts
+      };
+      try {
+        evRec.id = await dbAdd('events', evRec);
+        state.memory.events.push(evRec);
+      } catch (e) { console.error('event 저장 실패', e); }
+    }
+  }
+
+  // 3) entity_updates
+  if (Array.isArray(parsed.entity_updates)) {
+    for (var j = 0; j < parsed.entity_updates.length && j < 12; j++) {
+      var eu = parsed.entity_updates[j];
+      if (!eu || typeof eu !== 'object') continue;
+      var name = String(eu.name || '').trim().slice(0, 120);
+      if (!name) continue;
+      var cat = validCategory(eu.category);
+      var traits = String(eu.traits || '').trim().slice(0, 2000);
+      var attitude = String(eu.attitude || '').trim().slice(0, 2000);
+      var newFacts = splitFacts(eu.new_facts != null ? eu.new_facts : eu.fact);
+      var firstTurnV = eu.first_turn != null && eu.first_turn !== '' ? parseInt(eu.first_turn, 10) : NaN;
+
+      var existing = null;
+      for (var k = 0; k < state.memory.entities.length; k++) {
+        if (String(state.memory.entities[k].name || '').toLowerCase() === name.toLowerCase()) { existing = state.memory.entities[k]; break; }
+      }
+      if (!existing) {
+        var newEnt = {
+          scenarioId: SCENARIO_ID, name: name, category: cat || 'current',
+          traits: traits, attitude: attitude, facts: newFacts.slice(0, 30),
+          firstTurn: (!isNaN(firstTurnV) && firstTurnV > 0) ? firstTurnV : ctx.maxTurn,
+          fixedNote: traits, active: 1, createdAt: ts, updatedAt: ts
+        };
+        try {
+          newEnt.id = await dbAdd('entities', newEnt);
+          state.memory.entities.push(newEnt);
+        } catch (e2) { console.error('entity 저장 실패', e2); }
+      } else {
+        existing.category = cat || existing.category || 'current';
+        if (traits) existing.traits = traits;
+        if (attitude) existing.attitude = attitude;
+        var facts = Array.isArray(existing.facts) ? existing.facts.slice() : [];
+        newFacts.forEach(function (fct) { if (fct && facts.indexOf(fct) === -1) facts.push(fct); });
+        existing.facts = facts.slice(-40);
+        if ((!existing.firstTurn || existing.firstTurn === 0) && !isNaN(firstTurnV) && firstTurnV > 0) existing.firstTurn = firstTurnV;
+        existing.active = 1;
+        existing.updatedAt = ts;
+        try { await dbPut('entities', existing); } catch (e3) { console.error('entity 갱신 실패', e3); }
+      }
+    }
+  }
+
+  // 4) foreshadowing_add
+  if (Array.isArray(parsed.foreshadowing_add)) {
+    for (var m1 = 0; m1 < parsed.foreshadowing_add.length && m1 < 6; m1++) {
+      var f = parsed.foreshadowing_add[m1];
+      if (!f || typeof f !== 'object') continue;
+      var fTitle = String(f.title || '').trim().slice(0, 160);
+      var fDetail = String(f.detail || '').trim().slice(0, 2000);
+      if (!fTitle && fDetail) fTitle = fDetail.slice(0, 60);
+      if (!fTitle) continue;
+      var fDup = false;
+      for (var m2 = 0; m2 < state.memory.foreshadowing.length; m2++) {
+        if (state.memory.foreshadowing[m2].title === fTitle) { fDup = true; break; }
+      }
+      if (fDup) continue;
+      var fRec = {
+        scenarioId: SCENARIO_ID, turnNum: ctx.maxTurn, importance: normImportance(f.importance),
+        title: fTitle, detail: fDetail, resolved: 0, createdAt: ts
+      };
+      try {
+        fRec.id = await dbAdd('foreshadowing', fRec);
+        state.memory.foreshadowing.push(fRec);
+      } catch (e4) { console.error('foreshadowing 저장 실패', e4); }
+    }
+  }
+
+  // 5) foreshadowing_resolve
+  if (Array.isArray(parsed.foreshadowing_resolve)) {
+    for (var r1 = 0; r1 < parsed.foreshadowing_resolve.length && r1 < 6; r1++) {
+      var item = parsed.foreshadowing_resolve[r1];
+      var fid = NaN;
+      if (item && typeof item === 'object') fid = parseInt(item.id, 10);
+      else fid = parseInt(item, 10);
+      if (isNaN(fid) || fid <= 0) continue;
+      for (var r2 = 0; r2 < state.memory.foreshadowing.length; r2++) {
+        var ff = state.memory.foreshadowing[r2];
+        if (ff.id === fid && !ff.resolved) {
+          ff.resolved = 1;
+          try { await dbPut('foreshadowing', ff); } catch (e5) {}
+          break;
+        }
+      }
+    }
+  }
+
+  // 6) summary
+  var summaryText = String(parsed.summary || '').trim().slice(0, 6000);
+  if (summaryText) {
+    var sm = {
+      scenarioId: SCENARIO_ID, turnRange: ctx.turnRange, fromTurn: ctx.minTurn, toTurn: ctx.maxTurn,
+      content: summaryText, createdAt: ts
+    };
+    try {
+      sm.id = await dbAdd('summaries', sm);
+      state.memory.summaries.push(sm);
+    } catch (e6) { console.error('summary 저장 실패', e6); }
+    state.scenario.lastSummarizedTurn = Math.max(state.scenario.lastSummarizedTurn || 0, ctx.maxTurn);
+    state.scenario.updatedAt = ts;
+    await dbPut('scenarios', state.scenario);
+  } else {
+    // 요약 본문이 비어도 무한 반복을 막기 위해 구간 진행은 기록
+    state.scenario.lastSummarizedTurn = Math.max(state.scenario.lastSummarizedTurn || 0, ctx.maxTurn);
+    state.scenario.updatedAt = ts;
+    await dbPut('scenarios', state.scenario);
+  }
+
+  // 7) chronicle 압축 (요약이 10개 이상일 때 오래된 5개)
+  if (ctx.chronicleBatch && ctx.chronicleBatch.length) {
+    var ch = parsed.chronicle;
+    var chContent = '', chRange = '';
+    if (ch && typeof ch === 'object') {
+      chContent = String(ch.content || '').trim().slice(0, 6000);
+      chRange = String(ch.turn_range || '').trim().slice(0, 80);
+    } else if (typeof ch === 'string') {
+      chContent = ch.trim().slice(0, 6000);
+    }
+    if (!chContent) {
+      chContent = ctx.chronicleBatch.map(function (s) {
+        return '- [' + (s.turnRange || '') + '] ' + clip(s.content, 400);
+      }).join('\n');
+    }
+    var fromT = ctx.chronicleBatch[0].fromTurn || 0;
+    var toT = ctx.chronicleBatch[ctx.chronicleBatch.length - 1].toTurn || ctx.maxTurn;
+    if (!chRange) chRange = fromT + '–' + toT + '턴';
+    var chRec = { scenarioId: SCENARIO_ID, turnRange: chRange, fromTurn: fromT, toTurn: toT, content: chContent, createdAt: ts };
+    try {
+      chRec.id = await dbAdd('chronicles', chRec);
+      state.memory.chronicles.push(chRec);
+    } catch (e7) { console.error('chronicle 저장 실패', e7); }
+    for (var q = 0; q < ctx.chronicleBatch.length; q++) {
+      var sid = ctx.chronicleBatch[q].id;
+      try { await dbDelete('summaries', sid); } catch (e8) {}
+      state.memory.summaries = state.memory.summaries.filter(function (s) { return s.id !== sid; });
+    }
+  }
+}
+
+/* ---------------- 기억 시트 (6탭) ---------------- */
+
+function memWorldHtml() {
+  var w = (state.scenario && state.scenario.world) || {};
+  var html = '<p class="hint mem-tip">현재 세계 상태입니다. 서술은 이 값을 기준으로 이어져요. 직접 고치고 저장할 수 있어요.</p>';
+  html += '<div class="mem-card" data-world-card="1">';
+  var multiline = { inventory: true, vault_contents: true, changed_past: true, mystery_clues: true };
+  WORLD_FIELDS.forEach(function (f) {
+    var v = w[f] || '';
+    html += '<label class="field"><span>' + esc(WORLD_LABELS[f] || f) + '</span>';
+    if (multiline[f]) html += '<textarea rows="2" data-world="' + f + '">' + esc(v) + '</textarea>';
+    else html += '<input type="text" data-world="' + f + '" value="' + esc(v) + '">';
+    html += '</label>';
+  });
+  html += '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-world">저장</button></div></div>';
+  return html;
+}
+
+function memEntitiesHtml() {
+  var list = state.memory.entities || [];
+  var html = '<p class="hint mem-tip">인물 카드는 이름이 나올 때와 키워드가 겹칠 때 프롬프트로 자동 소환돼요.</p>';
+  if (!list.length) html += '<p class="empty">아직 기록된 인물이 없어요.</p>';
+  list.forEach(function (e) {
+    var cat = e.category || 'current';
+    html += '<div class="mem-card" data-entity-id="' + e.id + '">';
+    html += '<div class="mem-card-head"><span class="badge cat-' + esc(cat) + '">' + esc(catLabel(cat)) + '</span>' +
+      '<b class="mem-name">' + esc(e.name || '') + '</b><span class="badge">첫 등장 T.' + (e.firstTurn || 0) + '</span></div>';
+    html += '<label class="field"><span>이름</span><input type="text" data-ent="name" value="' + esc(e.name || '') + '"></label>';
+    html += '<label class="field"><span>분류</span><select data-ent="category">' +
+      '<option value="current"' + (cat === 'current' ? ' selected' : '') + '>현재 시점</option>' +
+      '<option value="mirror"' + (cat === 'mirror' ? ' selected' : '') + '>거울 연결(과거)</option>' +
+      '<option value="lore"' + (cat === 'lore' ? ' selected' : '') + '>세계관 메모</option></select></label>';
+    html += '<label class="field"><span>성격/특징</span><textarea rows="2" data-ent="traits">' + esc(e.traits || '') + '</textarea></label>';
+    html += '<label class="field"><span>관계성/태도</span><textarea rows="2" data-ent="attitude">' + esc(e.attitude || '') + '</textarea></label>';
+    html += '<label class="field"><span>알려진 사실 (한 줄에 하나)</span><textarea rows="4" data-ent="facts">' + esc((e.facts || []).join('\n')) + '</textarea></label>';
+    html += '<label class="field"><span>첫 등장 턴</span><input type="number" inputmode="numeric" data-ent="firstTurn" value="' + (e.firstTurn || 0) + '"></label>';
+    html += '<div class="mem-actions"><label class="check-field"><input type="checkbox" data-ent="active"' + (e.active !== 0 ? ' checked' : '') + '><span>프롬프트에 사용</span></label>' +
+      '<button class="btn primary tiny" type="button" data-mem-act="save-entity">저장</button>' +
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-entity">삭제</button></div>';
+    html += '</div>';
+  });
+  html += '<button class="btn mem-add" type="button" data-mem-act="add-entity">＋ 인물 추가</button>';
+  return html;
+}
+
+function memEventsHtml() {
+  var list = state.memory.events || [];
+  var html = '<p class="hint mem-tip">사건·타임라인 기록입니다. 지금 장면의 키워드와 겹치는 과거 사건이 자동으로 다시 소환돼요.</p>';
+  if (!list.length) html += '<p class="empty">아직 기록된 사건이 없어요.</p>';
+  list.forEach(function (ev) {
+    var imp = ev.importance || '보통';
+    html += '<div class="mem-card" data-event-id="' + ev.id + '">';
+    html += '<div class="mem-card-head"><span class="badge">T.' + (ev.turnNum || 0) + '</span>' +
+      (imp === '높음' ? '<span class="badge high">중요</span>' : '') +
+      '<b class="mem-name">' + esc(ev.title || '') + '</b></div>';
+    html += '<div class="field-grid">' +
+      '<label class="field"><span>턴</span><input type="number" inputmode="numeric" data-ev="turnNum" value="' + (ev.turnNum || 0) + '"></label>' +
+      '<label class="field"><span>중요도</span><select data-ev="importance"><option value="높음"' + (imp === '높음' ? ' selected' : '') + '>높음</option>' +
+      '<option value="보통"' + (imp !== '높음' ? ' selected' : '') + '>보통</option></select></label></div>';
+    html += '<label class="field"><span>장소</span><input type="text" data-ev="location" value="' + esc(ev.location || '') + '"></label>';
+    html += '<label class="field"><span>제목</span><input type="text" data-ev="title" value="' + esc(ev.title || '') + '"></label>';
+    html += '<label class="field"><span>내용</span><textarea rows="2" data-ev="detail">' + esc(ev.detail || '') + '</textarea></label>';
+    html += '<div class="mem-actions"><label class="check-field"><input type="checkbox" data-ev="active"' + (ev.active !== 0 ? ' checked' : '') + '><span>프롬프트에 사용</span></label>' +
+      '<button class="btn primary tiny" type="button" data-mem-act="save-event">저장</button>' +
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-event">삭제</button></div>';
+    html += '</div>';
+  });
+  html += '<button class="btn mem-add" type="button" data-mem-act="add-event">＋ 사건 추가</button>';
+  return html;
+}
+
+function memForeshadowingHtml() {
+  var all = state.memory.foreshadowing || [];
+  var unresolved = sortUnresolved(all);
+  var resolved = all.filter(function (f) { return !!f.resolved; }).slice().reverse();
+  function card(f) {
+    var imp = f.importance || '보통';
+    return '<div class="mem-card" data-fs-id="' + f.id + '">' +
+      '<div class="mem-card-head">' + (imp === '높음' ? '<span class="badge high">중요</span>' : '') +
+      '<span class="badge">T.' + (f.turnNum || 0) + '</span>' +
+      (f.resolved ? '<span class="badge resolved">회수됨</span>' : '') +
+      '<b class="mem-name">' + esc(f.title || '') + '</b></div>' +
+      '<div class="field-grid">' +
+      '<label class="field"><span>중요도</span><select data-fs="importance"><option value="높음"' + (imp === '높음' ? ' selected' : '') + '>높음</option>' +
+      '<option value="보통"' + (imp !== '높음' ? ' selected' : '') + '>보통</option></select></label>' +
+      '<label class="field"><span>턴</span><input type="number" inputmode="numeric" data-fs="turnNum" value="' + (f.turnNum || 0) + '"></label></div>' +
+      '<label class="field"><span>제목</span><input type="text" data-fs="title" value="' + esc(f.title || '') + '"></label>' +
+      '<label class="field"><span>내용</span><textarea rows="2" data-fs="detail">' + esc(f.detail || '') + '</textarea></label>' +
+      '<div class="mem-actions"><label class="check-field"><input type="checkbox" data-fs="resolved"' + (f.resolved ? ' checked' : '') + '><span>회수됨</span></label>' +
+      '<button class="btn primary tiny" type="button" data-mem-act="save-fs">저장</button>' +
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-fs">삭제</button></div>' +
+      '</div>';
+  }
+  var html = '<p class="hint mem-tip">미회수 떡밥은 중요도 높은 것부터 프롬프트에 자동으로 들어가요. 회수되면 체크해 두세요.</p>';
+  html += '<h3 class="sec-title">미회수 <span class="count">' + unresolved.length + '개</span></h3>';
+  html += unresolved.length ? unresolved.map(card).join('') : '<p class="empty">미회수 떡밥이 없어요.</p>';
+  html += '<button class="btn mem-add" type="button" data-mem-act="add-fs">＋ 떡밥 추가</button>';
+  html += '<h3 class="sec-title">회수 완료 <span class="count">' + resolved.length + '개</span></h3>';
+  html += resolved.length ? resolved.map(card).join('') : '<p class="empty">회수된 떡밥이 없어요.</p>';
+  return html;
+}
+
+function memSummariesHtml() {
+  var sums = (state.memory.summaries || []).slice().sort(function (a, b) {
+    return ((a.fromTurn || 0) - (b.fromTurn || 0)) || ((a.id || 0) - (b.id || 0));
+  });
+  var chrs = state.memory.chronicles || [];
+  var pending = pendingTurns();
+  var html = '<p class="hint mem-tip">8턴마다 자동으로 정리되고, 요약이 10개를 넘으면 오래된 5개가 연대기 한 장으로 압축돼요. 위 <b>🧹 기억 정리</b> 버튼으로 바로 정리할 수 있어요.' +
+    (pending > 0 ? (' 현재 미정리 <b>' + pending + '턴</b>.') : '') + '</p>';
+
+  html += '<h3 class="sec-title">연대기 <span class="count">' + chrs.length + '개</span></h3>';
+  if (!chrs.length) html += '<p class="empty">아직 압축된 연대기가 없어요.</p>';
+  chrs.forEach(function (c) {
+    html += '<div class="mem-card" data-chronicle-id="' + c.id + '">' +
+      '<div class="mem-card-head"><span class="badge">연대기</span><b class="mem-name">' + esc(c.turnRange || '') + '</b></div>' +
+      '<label class="field"><span>턴 범위</span><input type="text" data-chr="turnRange" value="' + esc(c.turnRange || '') + '"></label>' +
+      '<label class="field"><span>내용</span><textarea rows="5" data-chr="content">' + esc(c.content || '') + '</textarea></label>' +
+      '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-chronicle">저장</button>' +
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-chronicle">삭제</button></div></div>';
+  });
+  html += '<button class="btn mem-add" type="button" data-mem-act="add-chronicle">＋ 연대기 직접 추가</button>';
+
+  html += '<h3 class="sec-title">구간 요약 <span class="count">' + sums.length + '개</span></h3>';
+  if (!sums.length) html += '<p class="empty">아직 요약이 없어요. 🧹 기억 정리를 눌러 만들어 보세요.</p>';
+  sums.forEach(function (s) {
+    html += '<div class="mem-card summary-card" data-summary-id="' + s.id + '">' +
+      '<div class="mem-card-head"><span class="badge">요약</span><b class="mem-name">' + esc(s.turnRange || '') + '</b></div>' +
+      '<label class="field"><span>턴 범위</span><input type="text" data-sum="turnRange" value="' + esc(s.turnRange || '') + '"></label>' +
+      '<label class="field"><span>내용</span><textarea rows="4" data-sum="content">' + esc(s.content || '') + '</textarea></label>' +
+      '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-summary">저장</button>' +
+      '<button class="btn tiny danger-ghost" type="button" data-mem-act="del-summary">삭제</button></div></div>';
+  });
+  html += '<button class="btn mem-add" type="button" data-mem-act="add-summary">＋ 요약 직접 추가</button>';
+  return html;
+}
+
+function memNoteHtml() {
+  var note = (state.scenario && state.scenario.userNote) || '';
+  return '<p class="hint mem-tip">매 턴 프롬프트에 항상 들어가는 고정 메모예요. (예: 꼭 지킬 설정, 관계 메모, 문체 취향)</p>' +
+    '<div class="mem-card"><textarea rows="14" data-note-area="1">' + esc(note) + '</textarea>' +
+    '<div class="mem-actions"><button class="btn primary tiny" type="button" data-mem-act="save-note">저장</button></div></div>';
+}
+
+function renderMemoryTab() {
+  if (!dom.memBody) return;
+  var tabs = dom.memTabs ? dom.memTabs.querySelectorAll('.tab') : [];
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === state.memTab);
+  }
+  var st = dom.memBody.scrollTop;
+  var html = '';
+  if (!state.scenario) {
+    html = '<p class="empty">아직 불러온 시나리오가 없어요.</p>';
+  } else if (state.memTab === 'world') html = memWorldHtml();
+  else if (state.memTab === 'entities') html = memEntitiesHtml();
+  else if (state.memTab === 'events') html = memEventsHtml();
+  else if (state.memTab === 'foreshadowing') html = memForeshadowingHtml();
+  else if (state.memTab === 'summaries') html = memSummariesHtml();
+  else if (state.memTab === 'note') html = memNoteHtml();
+  dom.memBody.innerHTML = html;
+  dom.memBody.scrollTop = st;
+  updateMemBadge();
+}
+
+function onMemTabClick(e) {
+  var tab = e.target.closest ? e.target.closest('.tab') : null;
+  if (!tab) return;
+  var t = tab.getAttribute('data-tab');
+  if (!t) return;
+  state.memTab = t;
+  dom.memBody.scrollTop = 0;
+  renderMemoryTab();
+}
+
+function readCardValues(card, selectorPrefix, fields) {
+  var out = {};
+  fields.forEach(function (spec) {
+    var el = card.querySelector('[' + selectorPrefix + '="' + spec.key + '"]');
+    if (!el) return;
+    if (spec.type === 'check') out[spec.key] = el.checked ? 1 : 0;
+    else if (spec.type === 'num') { var n = parseInt(el.value, 10); out[spec.key] = isNaN(n) ? 0 : n; }
+    else if (spec.type === 'lines') out[spec.key] = el.value.split('\n').map(function (s) { return s.trim(); }).filter(Boolean);
+    else out[spec.key] = el.value.trim();
+  });
+  return out;
+}
+
+async function onMemoryClick(e) {
+  var btn = e.target.closest ? e.target.closest('[data-mem-act]') : null;
+  if (!btn) return;
+  var act = btn.getAttribute('data-mem-act');
+  var ts = nowIso();
+
+  try {
+    if (act === 'save-world') {
+      var w = Object.assign({}, state.scenario.world || {});
+      var inputs = dom.memBody.querySelectorAll('[data-world]');
+      for (var i = 0; i < inputs.length; i++) {
+        w[inputs[i].getAttribute('data-world')] = inputs[i].value.trim();
+      }
+      state.scenario.world = w;
+      state.scenario.updatedAt = ts;
+      await dbPut('scenarios', state.scenario);
+      renderMemoryTab();
+      showToast('월드 상태를 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'save-note') {
+      var area = dom.memBody.querySelector('[data-note-area]');
+      state.scenario.userNote = area ? area.value.trim() : '';
+      state.scenario.updatedAt = ts;
+      await dbPut('scenarios', state.scenario);
+      showToast('유저 노트를 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'save-entity') {
+      var ecard = btn.closest('[data-entity-id]');
+      var eid = parseInt(ecard.getAttribute('data-entity-id'), 10);
+      var ent = null;
+      for (var j = 0; j < state.memory.entities.length; j++) if (state.memory.entities[j].id === eid) ent = state.memory.entities[j];
+      if (!ent) return;
+      var ev2 = readCardValues(ecard, 'data-ent', [
+        { key: 'name', type: 'text' }, { key: 'category', type: 'text' }, { key: 'traits', type: 'text' },
+        { key: 'attitude', type: 'text' }, { key: 'facts', type: 'lines' }, { key: 'firstTurn', type: 'num' },
+        { key: 'active', type: 'check' }
+      ]);
+      if (!ev2.name) ev2.name = ent.name || '이름 없음';
+      Object.assign(ent, ev2, { updatedAt: ts, fixedNote: ent.fixedNote || ev2.traits || '' });
+      await dbPut('entities', ent);
+      await loadMemory();
+      renderMemoryTab();
+      showToast('인물 카드를 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'del-entity') {
+      var dcard = btn.closest('[data-entity-id]');
+      var deid = parseInt(dcard.getAttribute('data-entity-id'), 10);
+      var okE = await confirmModal('인물 삭제', '이 인물 카드를 삭제할까요?', '삭제', true);
+      if (!okE) return;
+      await dbDelete('entities', deid);
+      await loadMemory();
+      renderMemoryTab();
+      return;
+    }
+
+    if (act === 'add-entity') {
+      var blankEnt = {
+        scenarioId: SCENARIO_ID, name: '새 인물', category: 'current', traits: '', attitude: '',
+        facts: [], firstTurn: maxTurn(), fixedNote: '', active: 1, createdAt: ts, updatedAt: ts
+      };
+      await dbAdd('entities', blankEnt);
+      await loadMemory();
+      renderMemoryTab();
+      dom.memBody.scrollTop = dom.memBody.scrollHeight;
+      return;
+    }
+
+    if (act === 'save-event') {
+      var vcard = btn.closest('[data-event-id]');
+      var vid = parseInt(vcard.getAttribute('data-event-id'), 10);
+      var evItem = null;
+      for (var k = 0; k < state.memory.events.length; k++) if (state.memory.events[k].id === vid) evItem = state.memory.events[k];
+      if (!evItem) return;
+      var vals = readCardValues(vcard, 'data-ev', [
+        { key: 'turnNum', type: 'num' }, { key: 'importance', type: 'text' }, { key: 'location', type: 'text' },
+        { key: 'title', type: 'text' }, { key: 'detail', type: 'text' }, { key: 'active', type: 'check' }
+      ]);
+      if (!vals.title && vals.detail) vals.title = vals.detail.slice(0, 60);
+      Object.assign(evItem, vals);
+      await dbPut('events', evItem);
+      await loadMemory();
+      renderMemoryTab();
+      showToast('사건을 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'del-event') {
+      var dvcard = btn.closest('[data-event-id]');
+      var dvid = parseInt(dvcard.getAttribute('data-event-id'), 10);
+      var okEv = await confirmModal('사건 삭제', '이 사건 기록을 삭제할까요?', '삭제', true);
+      if (!okEv) return;
+      await dbDelete('events', dvid);
+      await loadMemory();
+      renderMemoryTab();
+      return;
+    }
+
+    if (act === 'add-event') {
+      var blankEv = {
+        scenarioId: SCENARIO_ID, turnNum: maxTurn(), location: '', importance: '보통',
+        title: '새 사건', detail: '', active: 1, createdAt: ts
+      };
+      await dbAdd('events', blankEv);
+      await loadMemory();
+      renderMemoryTab();
+      dom.memBody.scrollTop = dom.memBody.scrollHeight;
+      return;
+    }
+
+    if (act === 'save-fs') {
+      var fcard = btn.closest('[data-fs-id]');
+      var fid = parseInt(fcard.getAttribute('data-fs-id'), 10);
+      var fItem = null;
+      for (var m = 0; m < state.memory.foreshadowing.length; m++) if (state.memory.foreshadowing[m].id === fid) fItem = state.memory.foreshadowing[m];
+      if (!fItem) return;
+      var fvals = readCardValues(fcard, 'data-fs', [
+        { key: 'importance', type: 'text' }, { key: 'turnNum', type: 'num' }, { key: 'title', type: 'text' },
+        { key: 'detail', type: 'text' }, { key: 'resolved', type: 'check' }
+      ]);
+      Object.assign(fItem, fvals);
+      await dbPut('foreshadowing', fItem);
+      await loadMemory();
+      renderMemoryTab();
+      showToast('떡밥을 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'del-fs') {
+      var dfcard = btn.closest('[data-fs-id]');
+      var dfid = parseInt(dfcard.getAttribute('data-fs-id'), 10);
+      var okF = await confirmModal('떡밥 삭제', '이 떡밥을 삭제할까요?', '삭제', true);
+      if (!okF) return;
+      await dbDelete('foreshadowing', dfid);
+      await loadMemory();
+      renderMemoryTab();
+      return;
+    }
+
+    if (act === 'add-fs') {
+      var blankFs = {
+        scenarioId: SCENARIO_ID, turnNum: maxTurn(), importance: '높음', title: '새 떡밥',
+        detail: '', resolved: 0, createdAt: ts
+      };
+      await dbAdd('foreshadowing', blankFs);
+      await loadMemory();
+      renderMemoryTab();
+      dom.memBody.scrollTop = 0;
+      return;
+    }
+
+    if (act === 'save-summary') {
+      var scard = btn.closest('[data-summary-id]');
+      var sId = parseInt(scard.getAttribute('data-summary-id'), 10);
+      var sItem = null;
+      for (var n = 0; n < state.memory.summaries.length; n++) if (state.memory.summaries[n].id === sId) sItem = state.memory.summaries[n];
+      if (!sItem) return;
+      var svals = readCardValues(scard, 'data-sum', [{ key: 'turnRange', type: 'text' }, { key: 'content', type: 'text' }]);
+      sItem.turnRange = svals.turnRange || sItem.turnRange;
+      sItem.content = svals.content;
+      await dbPut('summaries', sItem);
+      await loadMemory();
+      renderMemoryTab();
+      showToast('요약을 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'del-summary') {
+      var dscard = btn.closest('[data-summary-id]');
+      var dsId = parseInt(dscard.getAttribute('data-summary-id'), 10);
+      var okS = await confirmModal('요약 삭제', '이 구간 요약을 삭제할까요?', '삭제', true);
+      if (!okS) return;
+      await dbDelete('summaries', dsId);
+      await loadMemory();
+      renderMemoryTab();
+      return;
+    }
+
+    if (act === 'add-summary') {
+      var blankSum = {
+        scenarioId: SCENARIO_ID, turnRange: '새 요약', fromTurn: maxTurn(), toTurn: maxTurn(),
+        content: '', createdAt: ts
+      };
+      await dbAdd('summaries', blankSum);
+      await loadMemory();
+      renderMemoryTab();
+      dom.memBody.scrollTop = dom.memBody.scrollHeight;
+      return;
+    }
+
+    if (act === 'save-chronicle') {
+      var ccard = btn.closest('[data-chronicle-id]');
+      var cId = parseInt(ccard.getAttribute('data-chronicle-id'), 10);
+      var cItem = null;
+      for (var p = 0; p < state.memory.chronicles.length; p++) if (state.memory.chronicles[p].id === cId) cItem = state.memory.chronicles[p];
+      if (!cItem) return;
+      var cvals = readCardValues(ccard, 'data-chr', [{ key: 'turnRange', type: 'text' }, { key: 'content', type: 'text' }]);
+      cItem.turnRange = cvals.turnRange || cItem.turnRange;
+      cItem.content = cvals.content;
+      await dbPut('chronicles', cItem);
+      await loadMemory();
+      renderMemoryTab();
+      showToast('연대기를 저장했어요.', 'ok', 1500);
+      return;
+    }
+
+    if (act === 'del-chronicle') {
+      var dccard = btn.closest('[data-chronicle-id]');
+      var dcId = parseInt(dccard.getAttribute('data-chronicle-id'), 10);
+      var okC = await confirmModal('연대기 삭제', '이 연대기 기록을 삭제할까요?', '삭제', true);
+      if (!okC) return;
+      await dbDelete('chronicles', dcId);
+      await loadMemory();
+      renderMemoryTab();
+      return;
+    }
+
+    if (act === 'add-chronicle') {
+      var blankChr = {
+        scenarioId: SCENARIO_ID, turnRange: '새 연대기', fromTurn: maxTurn(), toTurn: maxTurn(),
+        content: '', createdAt: ts
+      };
+      await dbAdd('chronicles', blankChr);
+      await loadMemory();
+      renderMemoryTab();
+      dom.memBody.scrollTop = 0;
+      return;
+    }
+  } catch (err) {
+    console.error(err);
+    showToast('저장 중 오류: ' + (err.message || err), 'error', 4000);
+  }
+}
+
+/* ---------------- 프리셋 · 백업 · 새 시나리오 ---------------- */
+
+function blankScenario() {
+  var ts = nowIso();
+  return {
+    id: SCENARIO_ID,
+    title: '새 이야기',
+    subtitle: '',
+    systemPrompt: '',
+    persona: { name: '플레이어', text: '' },
+    coreRules: DEFAULT_CORE_RULES,
+    generationHints: DEFAULT_GENERATION_HINTS,
+    userNote: '',
+    world: Object.assign({}, EMPTY_WORLD),
+    lastSummarizedTurn: 0,
+    createdAt: ts,
+    updatedAt: ts
+  };
+}
+
+async function applyPreset(preset) {
+  if (!preset || typeof preset !== 'object') throw new Error('프리셋 형식이 올바르지 않아요.');
+  await wipeScenarioData();
+  var ts = nowIso();
+  var scenario = blankScenario();
+  scenario.title = preset.name || (preset.scenario && preset.scenario.title) || preset.title || '새 이야기';
+  scenario.subtitle = preset.subtitle || (preset.scenario && preset.scenario.subtitle) || '';
+  scenario.systemPrompt = preset.systemPrompt || (preset.scenario && preset.scenario.systemPrompt) || '';
+  scenario.persona = {
+    name: (preset.persona && preset.persona.name) || (preset.scenario && preset.scenario.persona && preset.scenario.persona.name) || '플레이어',
+    text: (preset.persona && preset.persona.text) || (preset.scenario && preset.scenario.persona && preset.scenario.persona.text) || ''
+  };
+  scenario.coreRules = preset.coreRules || DEFAULT_CORE_RULES;
+  scenario.generationHints = preset.generationHints || DEFAULT_GENERATION_HINTS;
+  scenario.userNote = preset.userNote || '';
+  scenario.world = Object.assign({}, EMPTY_WORLD, preset.world || (preset.scenario && preset.scenario.world) || {});
+  scenario.lastSummarizedTurn = parseInt(preset.lastSummarizedTurn, 10) || 0;
+  scenario.createdAt = ts;
+  scenario.updatedAt = ts;
+  await dbPut('scenarios', scenario);
+
+  var mem = preset.memory || {};
+  var memGroups = [
+    ['entities', mem.entities || preset.entities || []],
+    ['events', mem.events || preset.events || []],
+    ['foreshadowing', mem.foreshadowing || preset.foreshadowing || []],
+    ['summaries', mem.summaries || preset.summaries || []],
+    ['chronicles', mem.chronicles || preset.chronicles || []]
+  ];
+  for (var g = 0; g < memGroups.length; g++) {
+    var storeName = memGroups[g][0];
+    var arr = memGroups[g][1] || [];
+    for (var i = 0; i < arr.length; i++) {
+      var rec = Object.assign({}, arr[i], { scenarioId: SCENARIO_ID });
+      if (rec.id != null) await dbPut(storeName, rec);
+      else await dbAdd(storeName, rec);
+    }
+  }
+
+  var msgs = preset.messages || [];
+  for (var k = 0; k < msgs.length; k++) {
+    var pm = msgs[k] || {};
+    var variants = (Array.isArray(pm.variants) && pm.variants.length)
+      ? pm.variants
+      : [{ content: pm.content || '', model: pm.model || null, createdAt: pm.createdAt || ts }];
+    var rec2 = {
+      scenarioId: SCENARIO_ID,
+      turnNum: parseInt(pm.turnNum, 10) || 0,
+      role: pm.role === 'user' ? 'user' : 'assistant',
+      content: pm.content || '',
+      model: pm.model || null,
+      kind: pm.kind || (k === 0 && pm.role !== 'user' ? 'intro' : 'chat'),
+      createdAt: pm.createdAt || ts,
+      truncated: !!pm.truncated,
+      variants: variants,
+      activeVariant: pm.activeVariant || 0
+    };
+    await dbAdd('messages', rec2);
+  }
+
+  state.scenario = scenario;
+  state.editingId = null;
+  state.suggestions = [];
+  state.suggestLoading = false;
+  await loadMemory();
+  await loadInitialMessages();
+  state.openActionsId = lastRegenerableId();
+  renderSuggest();
+  renderAll();
+  scrollToBottom(true);
+}
+
+async function loadPresetFlow() {
+  var hasData = !!(state.scenario && state.messages.length);
+  if (hasData) {
+    var ok = await confirmModal('프리셋 불러오기', '지금 대화와 기억을 모두 덮어쓰고 「해리포터 65턴」 프리셋을 불러올까요?\n먼저 내보내기로 백업해 두면 안전해요.', '불러오기', true);
+    if (!ok) return;
+  }
+  try {
+    var res = await fetch('presets/harry-potter-65.json', { cache: 'no-store' });
+    if (!res.ok) throw new Error('프리셋 파일을 불러오지 못했어요 (' + res.status + ').');
+    var preset = await res.json();
+    await applyPreset(preset);
+    dom.welcome.hidden = true;
+    closeSheet('settingsSheet');
+    closeSheet('welcome');
+    var turnLabel = '65';
+    if (preset.messages && preset.messages.length) {
+      var mx = 0;
+      preset.messages.forEach(function (m) { if ((m.turnNum || 0) > mx && (m.kind !== 'intro')) mx = m.turnNum || 0; });
+      if (mx > 0) turnLabel = String(mx);
+    }
+    showToast('📚 해리포터 ' + turnLabel + '턴을 불러왔어요. 마지막에 잘린 답변은 🔄 다시 생성으로 이어 받아 보세요.', 'ok', 4500);
+    if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
+      setTimeout(function () { openSettings(); }, 400);
+    }
+  } catch (e) {
+    showToast(e.message || String(e), 'error', 5000);
+  }
+}
+
+async function newStoryFlow() {
+  var hasData = !!(state.scenario && state.messages.length);
+  if (hasData) {
+    var ok = await confirmModal('새 시나리오', '지금 대화와 기억을 모두 지우고 새 이야기로 시작할까요?', '새로 시작', true);
+    if (!ok) return;
+  }
+  try {
+    await wipeScenarioData();
+    var sc = blankScenario();
+    await dbPut('scenarios', sc);
+    state.scenario = sc;
+    state.editingId = null;
+    state.suggestions = [];
+    state.suggestLoading = false;
+    await loadMemory();
+    await loadInitialMessages();
+    state.openActionsId = lastRegenerableId();
+    renderSuggest();
+    renderAll();
+    dom.welcome.hidden = true;
+    closeSheet('settingsSheet');
+    showToast('새 이야기를 시작했어요. ☰ 설정에서 세계관과 페르소나를 적어 보세요.', 'ok', 4000);
+    openSettings();
+  } catch (e) {
+    showToast(e.message || String(e), 'error', 5000);
+  }
+}
+
+function settingsForExport() {
+  var out = {};
+  Object.keys(DEFAULT_SETTINGS).forEach(function (k) {
+    if (k === 'apiKey') return;
+    out[k] = state.settings[k];
+  });
+  return out;
+}
+
+async function exportBackup() {
+  if (!state.scenario) {
+    showToast('내보낼 시나리오가 없어요.');
+    return;
+  }
+  try {
+    var all = await getAllMessages(SCENARIO_ID);
+    var data = {
+      format: 'my-story-web-backup',
+      version: 1,
+      app: '스토리 스튜디오 ' + APP_VERSION,
+      exportedAt: nowIso(),
+      settings: settingsForExport(),
+      scenario: state.scenario,
+      messages: all,
+      entities: state.memory.entities,
+      events: state.memory.events,
+      foreshadowing: state.memory.foreshadowing,
+      summaries: state.memory.summaries,
+      chronicles: state.memory.chronicles
+    };
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    var d = new Date();
+    function pad(n) { return (n < 10 ? '0' : '') + n; }
+    a.href = url;
+    a.download = 'story-studio-backup-' + d.getFullYear() + pad(d.getMonth() + 1) + pad(d.getDate()) + '-' + pad(d.getHours()) + pad(d.getMinutes()) + '.json';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      try { URL.revokeObjectURL(url); } catch (e) {}
+      if (a.parentNode) a.parentNode.removeChild(a);
+    }, 800);
+    showToast('백업 파일을 내보냈어요. (API 키는 제외)', 'ok', 2600);
+  } catch (e) {
+    showToast('내보내기 실패: ' + (e.message || e), 'error', 4500);
+  }
+}
+
+async function applyBackup(data) {
+  await wipeScenarioData();
+  var ts = nowIso();
+  var scenario = Object.assign(blankScenario(), data.scenario || {});
+  scenario.id = SCENARIO_ID;
+  scenario.world = Object.assign({}, EMPTY_WORLD, (data.scenario && data.scenario.world) || {});
+  scenario.updatedAt = ts;
+  await dbPut('scenarios', scenario);
+
+  var groups = [
+    ['entities', data.entities || []],
+    ['events', data.events || []],
+    ['foreshadowing', data.foreshadowing || []],
+    ['summaries', data.summaries || []],
+    ['chronicles', data.chronicles || []]
+  ];
+  for (var g = 0; g < groups.length; g++) {
+    var storeName = groups[g][0];
+    var arr = groups[g][1];
+    for (var i = 0; i < arr.length; i++) {
+      var rec = Object.assign({}, arr[i], { scenarioId: SCENARIO_ID });
+      if (rec.id != null) await dbPut(storeName, rec);
+      else await dbAdd(storeName, rec);
+    }
+  }
+
+  var msgs = data.messages || [];
+  for (var k = 0; k < msgs.length; k++) {
+    var pm = msgs[k] || {};
+    var rec2 = {
+      scenarioId: SCENARIO_ID,
+      turnNum: parseInt(pm.turnNum, 10) || 0,
+      role: pm.role === 'user' ? 'user' : 'assistant',
+      content: pm.content || '',
+      model: pm.model || null,
+      kind: pm.kind || 'chat',
+      createdAt: pm.createdAt || ts,
+      truncated: !!pm.truncated,
+      variants: (Array.isArray(pm.variants) && pm.variants.length) ? pm.variants : [{ content: pm.content || '', model: pm.model || null, createdAt: pm.createdAt || ts }],
+      activeVariant: pm.activeVariant || 0
+    };
+    await dbAdd('messages', rec2);
+  }
+
+  var impSettings = data.settings || {};
+  var keys = ['model', 'temperature', 'maxTokens', 'reasoningMode', 'reasoningExclude', 'historyWindow', 'lengthGuideOn', 'lengthGuideText', 'theme'];
+  for (var s = 0; s < keys.length; s++) {
+    if (impSettings[keys[s]] !== undefined) await setSetting(keys[s], impSettings[keys[s]]);
+  }
+  applyTheme(state.settings.theme || 'dark');
+
+  state.scenario = scenario;
+  state.editingId = null;
+  state.suggestions = [];
+  state.suggestLoading = false;
+  await loadMemory();
+  await loadInitialMessages();
+  state.openActionsId = lastRegenerableId();
+  renderSuggest();
+  renderAll();
+  scrollToBottom(true);
+}
+
+async function onImportFile(e) {
+  var file = e.target.files && e.target.files[0];
+  dom.fileImport.value = '';
+  if (!file) return;
+  try {
+    var text = await file.text();
+    var data = JSON.parse(text);
+    var isPreset = data && (data.format === 'my-story-web-preset' || (data.messages && (data.memory || data.systemPrompt)));
+    var isBackup = data && data.format === 'my-story-web-backup';
+    if (!isPreset && !isBackup) throw new Error('스토리 스튜디오 백업 또는 프리셋 JSON이 아니에요.');
+    var ok = await confirmModal(isBackup ? '백업 가져오기' : '프리셋 가져오기',
+      '지금 대화와 기억을 모두 덮어쓰고 이 파일을 불러올까요?', '불러오기', true);
+    if (!ok) return;
+    if (isBackup) await applyBackup(data);
+    else await applyPreset(data);
+    dom.welcome.hidden = true;
+    closeSheet('settingsSheet');
+    showToast('불러왔어요.', 'ok', 2000);
+  } catch (err) {
+    console.error(err);
+    showToast('가져오기 실패: ' + (err.message || String(err)), 'error', 5000);
+  }
+}
+
+/* ---------------- 설정 시트 동작 ---------------- */
+
+function toggleKeyVisibility() {
+  var el = dom.setApiKey;
+  el.type = (el.type === 'password') ? 'text' : 'password';
+}
+
+async function onApiKeyChange() {
+  var v = dom.setApiKey.value.trim();
+  await setSetting('apiKey', v);
+  dom.keyStatus.textContent = v ? '✅ 저장됨' : '아직 키가 없어요';
+  if (v) showToast('API 키를 저장했어요. 이 브라우저에만 보관됩니다.', 'ok', 2000);
+}
+
+async function saveScenarioEdits() {
+  if (!state.scenario) {
+    showToast('먼저 시나리오를 불러오거나 새로 시작해 주세요.');
+    return;
+  }
+  state.scenario.title = dom.scnTitle.value.trim() || '제목 없는 이야기';
+  state.scenario.subtitle = dom.scnSubtitle.value.trim();
+  state.scenario.systemPrompt = dom.scnSystemPrompt.value.trim();
+  state.scenario.persona = {
+    name: (state.scenario.persona && state.scenario.persona.name) || '플레이어',
+    text: dom.scnPersonaText.value.trim()
+  };
+  state.scenario.coreRules = dom.scnCoreRules.value.trim() || DEFAULT_CORE_RULES;
+  state.scenario.generationHints = dom.scnGenerationHints.value.trim() || DEFAULT_GENERATION_HINTS;
+  state.scenario.updatedAt = nowIso();
+  try {
+    await dbPut('scenarios', state.scenario);
+    renderAll();
+    showToast('시나리오 설정을 저장했어요.', 'ok', 2000);
+  } catch (e) {
+    showToast('저장하지 못했어요: ' + (e.message || e), 'error');
+  }
+}
+
+async function onModelSelectChange() {
+  var val = dom.modelSelect.value;
+  if (val === CUSTOM_MODEL_VALUE) {
+    var cur = state.settings.model || '';
+    var input = await promptModal('모델 직접 입력', 'OpenRouter 모델 ID를 입력하세요.\n예: google/gemini-3.8-flash', 'anthropic/claude-sonnet-5.6', cur);
+    if (input) {
+      await setSetting('model', input);
+      showToast('모델을 ' + input + ' 로 바꿨어요.', 'ok', 2000);
+    }
+    renderModelSelect();
+    return;
+  }
+  await setSetting('model', val);
+  showToast('모델: ' + modelLabel(val), '', 1600);
+  renderModelSelect();
+  updateBusyUI();
+}
+
+/* ---------------- 이벤트 바인딩 ---------------- */
+
+function bindGlobalEvents() {
+  dom.btnSettings.addEventListener('click', openSettings);
+  dom.btnMemory.addEventListener('click', openMemory);
+  dom.btnTheme.addEventListener('click', toggleTheme);
+  dom.modelSelect.addEventListener('change', onModelSelectChange);
+  dom.btnLoadOlder.addEventListener('click', loadOlder);
+  dom.messages.addEventListener('click', onMessagesClick);
+  dom.btnSend.addEventListener('click', onSendClick);
+  dom.btnStop.addEventListener('click', stopStreaming);
+  dom.btnAction.addEventListener('click', insertActionMark);
+  dom.btnSuggest.addEventListener('click', onSuggestClick);
+  dom.input.addEventListener('input', autoGrowInput);
+  dom.input.addEventListener('keydown', onInputKeydown);
+  dom.suggestBar.addEventListener('click', onSuggestBarClick);
+  dom.story.addEventListener('scroll', function () {}, { passive: true });
+
+  // 설정
+  dom.btnToggleKey.addEventListener('click', toggleKeyVisibility);
+  dom.setApiKey.addEventListener('change', onApiKeyChange);
+  dom.setTemperature.addEventListener('input', function () {
+    dom.tempValue.textContent = Number(dom.setTemperature.value).toFixed(2);
+  });
+  dom.setTemperature.addEventListener('change', function () {
+    var v = parseFloat(dom.setTemperature.value);
+    if (!isNaN(v)) setSetting('temperature', v);
+  });
+  dom.setMaxTokens.addEventListener('change', function () {
+    var v = clampNum(parseInt(dom.setMaxTokens.value, 10), 200, 32000, 2200);
+    dom.setMaxTokens.value = v;
+    setSetting('maxTokens', v);
+  });
+  dom.setReasoningMode.addEventListener('change', function () {
+    setSetting('reasoningMode', dom.setReasoningMode.value);
+  });
+  dom.setReasoningExclude.addEventListener('change', function () {
+    setSetting('reasoningExclude', dom.setReasoningExclude.checked);
+  });
+  dom.setHistoryWindow.addEventListener('change', function () {
+    var v = clampNum(parseInt(dom.setHistoryWindow.value, 10), 4, 80, 24);
+    dom.setHistoryWindow.value = v;
+    setSetting('historyWindow', v);
+  });
+  dom.setLengthGuideOn.addEventListener('change', function () {
+    setSetting('lengthGuideOn', dom.setLengthGuideOn.checked);
+    dom.lengthGuideField.style.opacity = dom.setLengthGuideOn.checked ? '' : '0.55';
+  });
+  dom.setLengthGuideText.addEventListener('change', function () {
+    setSetting('lengthGuideText', dom.setLengthGuideText.value.trim());
+  });
+
+  dom.btnSaveScenario.addEventListener('click', saveScenarioEdits);
+  dom.btnResetCoreRules.addEventListener('click', function () {
+    dom.scnCoreRules.value = DEFAULT_CORE_RULES;
+    showToast('대원칙을 기본값으로 되돌렸어요. 저장을 눌러 주세요.', '', 2200);
+  });
+  dom.btnExport.addEventListener('click', exportBackup);
+  dom.fileImport.addEventListener('change', onImportFile);
+  dom.btnLoadPreset2.addEventListener('click', loadPresetFlow);
+  dom.btnNewStory2.addEventListener('click', newStoryFlow);
+  dom.btnLoadPreset.addEventListener('click', loadPresetFlow);
+  dom.btnNewStory.addEventListener('click', newStoryFlow);
+
+  // 기억
+  dom.btnSummarize.addEventListener('click', function () { summarizePending(true); });
+  dom.memTabs.addEventListener('click', onMemTabClick);
+  dom.memBody.addEventListener('click', onMemoryClick);
+
+  // 시트 닫기
+  var closers = document.querySelectorAll('[data-close]');
+  for (var i = 0; i < closers.length; i++) {
+    closers[i].addEventListener('click', function (ev) {
+      var id = ev.currentTarget.getAttribute('data-close');
+      closeSheet(id);
+    });
+  }
+
+  // 모달
+  dom.modalCancel.addEventListener('click', function () {
+    if (state.modal) state.modal.finish(state.modal.isPrompt ? null : false);
+  });
+  dom.modalOk.addEventListener('click', function () {
+    if (state.modal) state.modal.finish(state.modal.isPrompt ? dom.modalInput.value.trim() : true);
+  });
+  dom.modalInput.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      dom.modalOk.click();
+    }
+  });
+  dom.modal.addEventListener('click', function (ev) {
+    if (ev.target === dom.modal && state.modal) state.modal.finish(state.modal.isPrompt ? null : false);
+  });
+
+  // ESC
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key !== 'Escape') return;
+    if (state.modal) {
+      state.modal.finish(state.modal.isPrompt ? null : false);
+      return;
+    }
+    closeSheet('settingsSheet');
+    closeSheet('memorySheet');
+  });
+
+  window.addEventListener('resize', function () { autoGrowInput(); });
+}
+
+/* ---------------- 시작 ---------------- */
+
+async function initApp() {
+  cacheDom();
+  state.isCoarse = (window.matchMedia && window.matchMedia('(pointer: coarse)').matches) || ('ontouchstart' in window);
+  bindGlobalEvents();
+
+  try {
+    await openDB();
+  } catch (e) {
+    showToast('브라우저 저장소(IndexedDB)를 열지 못했어요: ' + (e.message || e), 'error', 6000);
+    return;
+  }
+
+  await loadSettings();
+  applyTheme(state.settings.theme || 'dark');
+  await loadScenario();
+
+  if (!state.scenario) {
+    dom.welcome.hidden = false;
+    renderModelSelect();
+    updateBusyUI();
+    return;
+  }
+
+  await loadMemory();
+  await loadInitialMessages();
+  state.openActionsId = lastRegenerableId();
+  renderAll();
+  scrollToBottom(true);
+
+  if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
+    setTimeout(function () {
+      showToast('☰ 설정에서 OpenRouter API 키를 넣어 주세요.', '', 4000);
+      openSettings();
+    }, 350);
+  }
+}
+
+/* ---------------- 테스트용 내보내기 (브라우저에서는 무해) ---------------- */
+
+if (typeof globalThis !== 'undefined') {
+  globalThis.__StoryWeb = {
+    DB_NAME: DB_NAME,
+    OPENROUTER_URL: OPENROUTER_URL,
+    MODELS: MODELS,
+    WORLD_FIELDS: WORLD_FIELDS,
+    DEFAULT_CORE_RULES: DEFAULT_CORE_RULES,
+    DEFAULT_GENERATION_HINTS: DEFAULT_GENERATION_HINTS,
+    DEFAULT_LENGTH_GUIDE: DEFAULT_LENGTH_GUIDE,
+    DEFAULT_SETTINGS: DEFAULT_SETTINGS,
+    SUMMARIZER_PROMPT: SUMMARIZER_PROMPT,
+    SUGGEST_PROMPT: SUGGEST_PROMPT,
+    esc: esc,
+    clip: clip,
+    clampNum: clampNum,
+    extractJson: extractJson,
+    parseSuggestions: parseSuggestions,
+    normalizeAlternation: normalizeAlternation,
+    splitFacts: splitFacts,
+    normImportance: normImportance,
+    validCategory: validCategory,
+    catLabel: catLabel,
+    modelLabel: modelLabel,
+    reasoningEffortFor: reasoningEffortFor,
+    buildPayload: buildPayload,
+    extractKeywords: extractKeywords,
+    stripParticle: stripParticle,
+    scoreHits: scoreHits,
+    sortUnresolved: sortUnresolved,
+    retrieveRelevant: retrieveRelevant,
+    describeEntity: describeEntity,
+    buildSystemPrompt: buildSystemPrompt,
+    buildStatusReport: buildStatusReport,
+    renderNarrative: renderNarrative,
+    renderBlockHtml: renderBlockHtml
+  };
+}
+
+if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', function () { initApp(); });
+  } else {
+    initApp();
+  }
+}

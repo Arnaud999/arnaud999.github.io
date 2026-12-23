@@ -1,0 +1,215 @@
+<!doctype html>
+<html lang="ko" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#141518">
+
+  <!-- iPhone Safari 홈 화면 추가(PWA) -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="스토리 스튜디오">
+  <meta name="format-detection" content="telephone=no">
+  <link rel="manifest" href="manifest.json">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <title>스토리 스튜디오</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 초슬림 1행 헤더: 설정 · 모델 전환기 · 테마 · 기억 -->
+  <header id="topbar">
+    <button id="btnSettings" class="icon-btn" type="button" aria-label="설정" title="설정">☰</button>
+    <div class="model-wrap">
+      <select id="modelSelect" aria-label="모델 전환" title="모델 전환"></select>
+    </div>
+    <button id="btnTheme" class="icon-btn" type="button" aria-label="다크/라이트 전환" title="다크/라이트 전환">☾</button>
+    <button id="btnMemory" class="icon-btn mem-btn" type="button" aria-label="기억 시트" title="기억">🧠<span id="memDot" class="mem-dot" hidden></span></button>
+  </header>
+
+  <!-- 소설형 본문 -->
+  <main id="story">
+    <div id="storyTop">
+      <button id="btnLoadOlder" class="load-older" type="button" hidden>↑ 이전 대화 더 보기</button>
+    </div>
+    <div id="messages" aria-live="polite"></div>
+    <div id="statusBar" class="status-bar" hidden>
+      <span class="spinner" aria-hidden="true"></span>
+      <span id="statusText"></span>
+    </div>
+  </main>
+
+  <!-- 💡 추천 대답 3개 (온디맨드) -->
+  <div id="suggestBar" class="suggest-bar" hidden></div>
+
+  <!-- 입력창: 1겹 플랫 -->
+  <footer id="composer">
+    <div class="input-row">
+      <button id="btnAction" class="mini-btn" type="button" title="행동·심리를 *별표*로 감싸기">*행동*</button>
+      <textarea id="input" rows="1" placeholder="행동이나 대사를 입력하세요…" enterkeyhint="send" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
+      <button id="btnSuggest" class="mini-btn" type="button" title="추천 대답 3개" aria-label="추천 대답">💡</button>
+      <button id="btnSend" class="send-btn" type="button" aria-label="전송" title="전송">➤</button>
+      <button id="btnStop" class="stop-btn" type="button" hidden>⏹ 정지</button>
+    </div>
+  </footer>
+</div>
+
+<!-- 첫 방문 환영 화면 -->
+<div id="welcome" class="overlay welcome" hidden>
+  <div class="welcome-card">
+    <div class="welcome-logo" aria-hidden="true">📖</div>
+    <h1>스토리 스튜디오</h1>
+    <p class="welcome-sub">실시간 스트리밍 · 오픈라우터 직결 · 내 브라우저에만 저장</p>
+    <button id="btnLoadPreset" class="big-btn primary" type="button">📚 해리포터 65턴 이어서 시작</button>
+    <button id="btnNewStory" class="big-btn" type="button">🆕 새 이야기 시작</button>
+    <p class="welcome-note">오픈라우터 API 키·대화·기억은 전부 이 기기 브라우저(IndexedDB)에만 저장되고, 서버나 GitHub에는 올라가지 않아요.<br>키는 설정(☰)에서 한 번만 넣어 두면 돼요.</p>
+  </div>
+</div>
+
+<!-- ⚙ 설정 시트 -->
+<section id="settingsSheet" class="sheet" aria-hidden="true">
+  <div class="sheet-head">
+    <h2>⚙ 설정</h2>
+    <span class="sheet-spacer"></span>
+    <button class="icon-btn sheet-close" type="button" data-close="settingsSheet" aria-label="닫기">✕</button>
+  </div>
+  <div class="sheet-body">
+
+    <details open>
+      <summary>🔑 OpenRouter API 키</summary>
+      <div class="sec-body">
+        <div class="key-row">
+          <input id="setApiKey" type="password" placeholder="sk-or-v1-…" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button id="btnToggleKey" class="btn tiny" type="button" aria-label="키 보이기/숨기기">👁</button>
+        </div>
+        <div class="row between">
+          <span id="keyStatus" class="hint"></span>
+          <a class="link" href="https://openrouter.ai/keys" target="_blank" rel="noopener">키 발급받기 ↗</a>
+        </div>
+        <p class="hint">키는 이 브라우저(IndexedDB)에만 저장되고 내보내기 파일에도 넣지 않아요.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>🎛 모델 파라미터 & 응답 분량</summary>
+      <div class="sec-body">
+        <div class="field-grid">
+          <label class="field">
+            <span>Temperature <em id="tempValue">1.00</em></span>
+            <input id="setTemperature" type="range" min="0" max="2" step="0.05" value="1">
+          </label>
+          <label class="field">
+            <span>Max Tokens</span>
+            <input id="setMaxTokens" type="number" min="200" max="32000" step="50" value="2200" inputmode="numeric">
+          </label>
+          <label class="field">
+            <span>Reasoning(추론)</span>
+            <select id="setReasoningMode">
+              <option value="auto">자동 (Gemini 3/3.8/4 → minimal · 그 외 → none)</option>
+              <option value="minimal">minimal · 최소</option>
+              <option value="none">none · 끄기</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+            </select>
+          </label>
+          <label class="check-field">
+            <input id="setReasoningExclude" type="checkbox" checked>
+            <span>추론 내용은 응답에 표시하지 않기 (<code>exclude: true</code>)</span>
+          </label>
+          <label class="field">
+            <span>최근 대화 기억 (메시지 수)</span>
+            <input id="setHistoryWindow" type="number" min="4" max="80" step="2" value="24" inputmode="numeric">
+          </label>
+        </div>
+        <label class="check-field">
+          <input id="setLengthGuideOn" type="checkbox" checked>
+          <span>응답 분량 가이드 사용 (기본 5~7문단 이내)</span>
+        </label>
+        <label class="field" id="lengthGuideField">
+          <span>분량 가이드 문장</span>
+          <textarea id="setLengthGuideText" rows="2"></textarea>
+        </label>
+        <p class="hint">Temperature 1.0 · Max Tokens 2200 · Gemini 3/3.8/4 계열은 <code>minimal</code> + <code>exclude: true</code>가 기본이에요.</p>
+      </div>
+    </details>
+
+    <details>
+      <summary>📖 시나리오 · 대원칙 (편집 가능)</summary>
+      <div class="sec-body">
+        <div class="field-grid two">
+          <label class="field"><span>제목</span><input id="scnTitle" type="text"></label>
+          <label class="field"><span>부제</span><input id="scnSubtitle" type="text"></label>
+        </div>
+        <label class="field"><span>세계관 · 시나리오 프롬프트</span><textarea id="scnSystemPrompt" rows="8"></textarea></label>
+        <label class="field"><span>플레이어 페르소나</span><textarea id="scnPersonaText" rows="6"></textarea></label>
+        <label class="field"><span>공통 서사 대원칙</span><textarea id="scnCoreRules" rows="7"></textarea></label>
+        <label class="field"><span>진행 지침 (GENERATION_HINTS)</span><textarea id="scnGenerationHints" rows="6"></textarea></label>
+        <div class="row">
+          <button id="btnSaveScenario" class="btn primary" type="button">시나리오 저장</button>
+          <button id="btnResetCoreRules" class="btn tiny" type="button">대원칙 기본값으로</button>
+        </div>
+      </div>
+    </details>
+
+    <details>
+      <summary>💾 백업 · 불러오기</summary>
+      <div class="sec-body">
+        <div class="btn-col">
+          <button id="btnExport" class="btn" type="button">⬇ 전체 JSON 내보내기</button>
+          <label class="btn file-btn">⬆ JSON 가져오기<input id="fileImport" type="file" accept="application/json,.json" hidden></label>
+          <button id="btnLoadPreset2" class="btn" type="button">📚 해리포터 65턴 프리셋 불러오기</button>
+          <button id="btnNewStory2" class="btn danger-ghost" type="button">🆕 새 시나리오로 시작 (현재 데이터 덮어쓰기)</button>
+        </div>
+        <p class="hint">내보내기 파일에는 대화·기억·시나리오·설정이 들어가며, API 키는 포함되지 않아요.</p>
+      </div>
+    </details>
+
+    <p class="hint app-info">스토리 스튜디오 v1.0 · 정적 GitHub Pages · 외부 CDN 없음<br>API 키·대화·기억은 이 브라우저의 IndexedDB에만 저장됩니다.</p>
+  </div>
+</section>
+
+<!-- 🧠 기억 시트 (6탭) -->
+<section id="memorySheet" class="sheet" aria-hidden="true">
+  <div class="sheet-head">
+    <h2>🧠 기억</h2>
+    <span id="memPending" class="mem-pending"></span>
+    <span class="sheet-spacer"></span>
+    <button id="btnSummarize" class="btn primary tiny" type="button">🧹 기억 정리</button>
+    <button class="icon-btn sheet-close" type="button" data-close="memorySheet" aria-label="닫기">✕</button>
+  </div>
+  <div class="tabs" id="memTabs" role="tablist">
+    <button class="tab active" type="button" data-tab="world" role="tab">월드 상태</button>
+    <button class="tab" type="button" data-tab="entities" role="tab">인물·관계</button>
+    <button class="tab" type="button" data-tab="events" role="tab">사건·타임라인</button>
+    <button class="tab" type="button" data-tab="foreshadowing" role="tab">떡밥</button>
+    <button class="tab" type="button" data-tab="summaries" role="tab">요약·연대기</button>
+    <button class="tab" type="button" data-tab="note" role="tab">유저 노트</button>
+  </div>
+  <div class="sheet-body" id="memBody"></div>
+</section>
+
+<!-- 확인 / 입력 모달 -->
+<div id="modal" class="overlay modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <h3 id="modalTitle"></h3>
+    <p id="modalMsg"></p>
+    <div id="modalInputRow" hidden>
+      <input id="modalInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="modal-actions">
+      <button id="modalCancel" class="btn" type="button">취소</button>
+      <button id="modalOk" class="btn primary" type="button">확인</button>
+    </div>
+  </div>
+</div>
+
+<div id="toastWrap" aria-live="polite"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
