@@ -10,8 +10,9 @@
 var DB_NAME = 'my_story_web';
 var DB_VERSION = 1;
 var OPENROUTER_URL = 'https://openrouter.ai/api/v1/chat/completions';
-var APP_VERSION = '1.0.0';
-var SCENARIO_ID = 1;
+var APP_VERSION = '1.1.0';
+var LEGACY_SCENARIO_ID = 1;
+var ACTIVE_SCENARIO_KEY = 'activeScenarioId';
 
 var MODELS = [
   { id: 'google/gemini-3.8-flash', label: '플래시 3.8', tag: '묘사·설정 파악 최상급' },
@@ -215,6 +216,81 @@ function validCategory(c) {
 
 function catLabel(cat) {
   return { current: '현재 시점', mirror: '거울 연결', lore: '세계관 메모' }[cat] || '기타';
+}
+
+/* ---------------- 멀티 스토리 순수 헬퍼 ---------------- */
+
+function chooseActiveScenarioId(preferred, ids) {
+  var list = [];
+  (ids || []).forEach(function (v) {
+    var n = Number(v);
+    if (isFinite(n) && n > 0 && list.indexOf(n) === -1) list.push(n);
+  });
+  if (!list.length) return null;
+  var p = (preferred == null || preferred === '') ? NaN : Number(preferred);
+  if (isFinite(p) && list.indexOf(p) !== -1) return p;
+  if (list.indexOf(LEGACY_SCENARIO_ID) !== -1) return LEGACY_SCENARIO_ID;
+  return Math.min.apply(null, list);
+}
+
+function sortScenarioList(list) {
+  return (list || []).slice().filter(function (s) { return s && s.id != null; }).sort(function (a, b) {
+    var ta = Date.parse(a.updatedAt || a.createdAt || '') || 0;
+    var tb = Date.parse(b.updatedAt || b.createdAt || '') || 0;
+    if (ta !== tb) return tb - ta;
+    return (Number(b.id) || 0) - (Number(a.id) || 0);
+  });
+}
+
+function formatStoryDate(iso) {
+  var d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d.getTime())) return '';
+  function p(n) { return (n < 10 ? '0' : '') + n; }
+  return d.getFullYear() + '.' + p(d.getMonth() + 1) + '.' + p(d.getDate());
+}
+
+function buildNewStoryScenario(input) {
+  input = input || {};
+  var ts = nowIso();
+  var title = String(input.title == null ? '' : input.title).trim().slice(0, 120) || '새 이야기';
+  var subtitle = String(input.subtitle == null ? '' : input.subtitle).trim().slice(0, 200);
+  var systemPrompt = String(input.systemPrompt == null ? '' : input.systemPrompt).trim();
+  var personaName = String(input.personaName == null ? '' : input.personaName).trim().slice(0, 80) || '플레이어';
+  var personaText = String(input.personaText == null ? '' : input.personaText).trim();
+  var coreRules = String(input.coreRules == null ? '' : input.coreRules).trim() || DEFAULT_CORE_RULES;
+  var generationHints = String(input.generationHints == null ? '' : input.generationHints).trim() || DEFAULT_GENERATION_HINTS;
+  return {
+    title: title,
+    subtitle: subtitle,
+    systemPrompt: systemPrompt,
+    persona: { name: personaName, text: personaText },
+    coreRules: coreRules,
+    generationHints: generationHints,
+    userNote: '',
+    world: Object.assign({}, EMPTY_WORLD),
+    lastSummarizedTurn: 0,
+    turnCount: 0,
+    createdAt: ts,
+    updatedAt: ts
+  };
+}
+
+function buildIntroMessage(scenarioId, text) {
+  var content = String(text == null ? '' : text).trim();
+  if (!content) return null;
+  var sid = Number(scenarioId);
+  var ts = nowIso();
+  return {
+    scenarioId: sid,
+    turnNum: 0,
+    role: 'assistant',
+    content: content,
+    model: null,
+    kind: 'intro',
+    createdAt: ts,
+    variants: [{ content: content, model: null, createdAt: ts }],
+    activeVariant: 0
+  };
 }
 
 function modelLabel(id) {
@@ -645,6 +721,8 @@ var db = null;
 var dom = {};
 
 var state = {
+  activeScenarioId: null,
+  scenarios: [],
   scenario: null,
   settings: Object.assign({}, DEFAULT_SETTINGS),
   messages: [],
@@ -667,15 +745,18 @@ var state = {
 };
 
 var DOM_IDS = [
-  'btnSettings', 'modelSelect', 'btnTheme', 'btnMemory', 'memDot',
+  'btnSettings', 'btnStories', 'modelSelect', 'btnTheme', 'btnMemory', 'memDot',
   'story', 'btnLoadOlder', 'messages', 'statusBar', 'statusText',
   'suggestBar', 'btnAction', 'input', 'btnSuggest', 'btnSend', 'btnStop',
   'welcome', 'btnLoadPreset', 'btnNewStory',
   'settingsSheet', 'setApiKey', 'btnToggleKey', 'keyStatus', 'setTemperature', 'tempValue',
   'setMaxTokens', 'setReasoningMode', 'setReasoningExclude', 'setHistoryWindow',
   'setLengthGuideOn', 'lengthGuideField', 'setLengthGuideText',
-  'scnTitle', 'scnSubtitle', 'scnSystemPrompt', 'scnPersonaText', 'scnCoreRules', 'scnGenerationHints',
+  'scnTitle', 'scnSubtitle', 'scnSystemPrompt', 'scnPersonaName', 'scnPersonaText', 'scnCoreRules', 'scnGenerationHints',
   'btnSaveScenario', 'btnResetCoreRules', 'btnExport', 'fileImport', 'btnLoadPreset2', 'btnNewStory2',
+  'storiesSheet', 'storiesBody', 'btnNewStory3', 'btnLoadPreset3', 'fileImport3',
+  'newStorySheet', 'nsTitle', 'nsSubtitle', 'nsSystemPrompt', 'nsPersonaName', 'nsPersonaText', 'nsOpening',
+  'nsCoreRules', 'nsGenerationHints', 'btnCreateStory', 'btnCancelNewStory',
   'memorySheet', 'btnSummarize', 'memPending', 'memTabs', 'memBody',
   'modal', 'modalTitle', 'modalMsg', 'modalInputRow', 'modalInput', 'modalCancel', 'modalOk',
   'toastWrap'
@@ -796,7 +877,9 @@ function getAllMessages(sid) {
   });
 }
 
-function wipeScenarioData() {
+function wipeScenarioData(targetId) {
+  var id = (targetId != null) ? Number(targetId) : state.activeScenarioId;
+  if (id == null || !isFinite(id)) return Promise.resolve();
   var stores = ['messages', 'entities', 'events', 'foreshadowing', 'summaries', 'chronicles'];
   var chain = Promise.resolve();
   stores.forEach(function (name) {
@@ -805,13 +888,13 @@ function wipeScenarioData() {
         var tx = db.transaction(name, 'readwrite');
         var st = tx.objectStore(name);
         for (var i = 0; i < all.length; i++) {
-          if (all[i].scenarioId === SCENARIO_ID || all[i].scenarioId == null) st.delete(all[i].id);
+          if (all[i].scenarioId === id || (id === LEGACY_SCENARIO_ID && all[i].scenarioId == null)) st.delete(all[i].id);
         }
         return idbTxDone(tx);
       });
     });
   });
-  return chain.then(function () { return dbDelete('scenarios', SCENARIO_ID); });
+  return chain.then(function () { return dbDelete('scenarios', id); });
 }
 
 /* ---------------- 설정 읽기/쓰기 ---------------- */
@@ -905,18 +988,19 @@ function lastRegenerableId() {
 /* ---------------- 시나리오 · 기억 불러오기 ---------------- */
 
 function loadScenario() {
-  return dbGet('scenarios', SCENARIO_ID).then(function (sc) {
+  return dbGet('scenarios', state.activeScenarioId).then(function (sc) {
     state.scenario = sc || null;
   });
 }
 
 function loadMemory() {
+  var sid = state.activeScenarioId;
   return Promise.all([
-    dbByIndex('entities', 'scenarioId', SCENARIO_ID),
-    dbByIndex('events', 'scenarioId', SCENARIO_ID),
-    dbByIndex('foreshadowing', 'scenarioId', SCENARIO_ID),
-    dbByIndex('summaries', 'scenarioId', SCENARIO_ID),
-    dbByIndex('chronicles', 'scenarioId', SCENARIO_ID)
+    dbByIndex('entities', 'scenarioId', sid),
+    dbByIndex('events', 'scenarioId', sid),
+    dbByIndex('foreshadowing', 'scenarioId', sid),
+    dbByIndex('summaries', 'scenarioId', sid),
+    dbByIndex('chronicles', 'scenarioId', sid)
   ]).then(function (res) {
     var catOrder = { current: 0, mirror: 1, lore: 2 };
     var entities = res[0].slice().sort(function (a, b) {
@@ -942,7 +1026,7 @@ function loadMemory() {
 }
 
 function loadInitialMessages() {
-  return loadMessagePage(SCENARIO_ID, null, 80).then(function (page) {
+  return loadMessagePage(state.activeScenarioId, null, 80).then(function (page) {
     state.messages = page.rows.map(normalizeMessage);
     state.hasOlder = page.hasOlder;
   });
@@ -954,7 +1038,7 @@ function loadOlder() {
   var firstId = state.messages[0].id;
   var prevHeight = dom.story.scrollHeight;
   var prevTop = dom.story.scrollTop;
-  loadMessagePage(SCENARIO_ID, firstId, 80).then(function (page) {
+  loadMessagePage(state.activeScenarioId, firstId, 80).then(function (page) {
     if (page.rows.length) {
       state.messages = page.rows.map(normalizeMessage).concat(state.messages);
     }
@@ -1086,6 +1170,7 @@ function renderMessages() {
   var lastRegenId = lastRegenerableId();
 
   var html = '';
+  var shown = 0;
   for (var i = 0; i < state.messages.length; i++) {
     var m = state.messages[i];
     if (m.kind === 'chat' && !currentContent(m).trim() && state.streamTargetId !== m.id) continue;
@@ -1093,6 +1178,15 @@ function renderMessages() {
       // 편집 중인 메시지는 내용이 비어도 보여 준다
     }
     html += buildMessageHtml(m, lastRegenId);
+    shown++;
+  }
+  if (!shown) {
+    var sc = state.scenario || {};
+    html = '<div class="story-empty">' +
+      '<div class="story-empty-title">' + esc(sc.title || '새 이야기') + '</div>' +
+      (sc.subtitle ? '<p class="story-empty-sub">' + esc(sc.subtitle) + '</p>' : '') +
+      '<p class="hint">아직 대화가 없어요. 아래 입력창에 첫 행동이나 대사를 적으면 이 장면부터 이야기가 시작돼요.</p>' +
+      '</div>';
   }
   dom.messages.innerHTML = html;
 
@@ -1113,10 +1207,13 @@ function renderMessages() {
 
 function renderAll() {
   renderModelSelect();
-  if (state.scenario) {
-    document.title = (state.scenario.title || '스토리 스튜디오') + ' · 스토리 스튜디오';
-  } else {
-    document.title = '스토리 스튜디오';
+  if (typeof document !== 'undefined') {
+    document.title = state.scenario
+      ? ((state.scenario.title || '스토리 스튜디오') + ' · 스토리 스튜디오')
+      : '스토리 스튜디오';
+  }
+  if (dom.btnStories) {
+    dom.btnStories.title = state.scenario ? ('이야기 목록 — ' + (state.scenario.title || '')) : '이야기 목록';
   }
   renderMessages();
   renderSuggest();
@@ -1246,6 +1343,7 @@ function fillSettingsForm() {
   dom.scnTitle.value = sc.title || '';
   dom.scnSubtitle.value = sc.subtitle || '';
   dom.scnSystemPrompt.value = sc.systemPrompt || '';
+  dom.scnPersonaName.value = (sc.persona && sc.persona.name) || '';
   dom.scnPersonaText.value = (sc.persona && sc.persona.text) || '';
   dom.scnCoreRules.value = sc.coreRules || DEFAULT_CORE_RULES;
   dom.scnGenerationHints.value = sc.generationHints || DEFAULT_GENERATION_HINTS;
@@ -1589,7 +1687,14 @@ async function runStream(targetMsg, mode, turn) {
 function touchScenario() {
   if (!state.scenario) return;
   state.scenario.updatedAt = nowIso();
+  state.scenario.turnCount = maxTurn();
   dbPut('scenarios', state.scenario).catch(function () {});
+  for (var i = 0; i < state.scenarios.length; i++) {
+    if (state.scenarios[i].id === state.scenario.id) {
+      state.scenarios[i] = Object.assign({}, state.scenario);
+      break;
+    }
+  }
 }
 
 async function sendMessage(text) {
@@ -1601,9 +1706,10 @@ async function sendMessage(text) {
   var turn = nextTurnForSend();
   var ts = nowIso();
   var model = state.settings.model;
+  var activeSid = state.activeScenarioId;
 
   var userMsg = {
-    scenarioId: SCENARIO_ID, turnNum: turn, role: 'user', content: text, model: model,
+    scenarioId: activeSid, turnNum: turn, role: 'user', content: text, model: model,
     createdAt: ts, kind: 'chat',
     variants: [{ content: text, model: model, createdAt: ts }], activeVariant: 0
   };
@@ -1617,7 +1723,7 @@ async function sendMessage(text) {
   state.messages.push(userMsg);
 
   var asstMsg = {
-    scenarioId: SCENARIO_ID, turnNum: turn, role: 'assistant', content: '', model: model,
+    scenarioId: activeSid, turnNum: turn, role: 'assistant', content: '', model: model,
     createdAt: ts, kind: 'chat', variants: [], activeVariant: 0
   };
   try {
@@ -1807,13 +1913,14 @@ async function addStatusExchange() {
   var text = buildStatusReport(state.scenario, state.memory);
   var turn = maxTurn();
   var ts = nowIso();
+  var activeSid = state.activeScenarioId;
   var u = {
-    scenarioId: SCENARIO_ID, turnNum: turn, role: 'user', content: '/상태', model: '/상태',
+    scenarioId: activeSid, turnNum: turn, role: 'user', content: '/상태', model: '/상태',
     kind: 'status', createdAt: ts,
     variants: [{ content: '/상태', model: '/상태', createdAt: ts }], activeVariant: 0
   };
   var a = {
-    scenarioId: SCENARIO_ID, turnNum: turn, role: 'assistant', content: text, model: '/상태',
+    scenarioId: activeSid, turnNum: turn, role: 'assistant', content: text, model: '/상태',
     kind: 'status', createdAt: ts,
     variants: [{ content: text, model: '/상태', createdAt: ts }], activeVariant: 0
   };
@@ -1964,7 +2071,7 @@ async function summarizePending(manual) {
   var guard = 0;
   try {
     while (guard++ < 60) {
-      var all = await getAllMessages(SCENARIO_ID);
+      var all = await getAllMessages(state.activeScenarioId);
       var lastSum = state.scenario.lastSummarizedTurn || 0;
       var fresh = all.filter(function (m) {
         return m.kind !== 'status' && m.kind !== 'intro' && (m.turnNum || 0) > lastSum && (m.turnNum || 0) > 0 && currentContent(m).trim();
@@ -2115,7 +2222,7 @@ async function applySummaryResult(parsed, ctx) {
       }
       if (dup) continue;
       var evRec = {
-        scenarioId: SCENARIO_ID, turnNum: evTurn, location: evLoc, importance: evImp,
+        scenarioId: state.activeScenarioId, turnNum: evTurn, location: evLoc, importance: evImp,
         title: evTitle, detail: evDetail, active: 1, createdAt: ts
       };
       try {
@@ -2144,7 +2251,7 @@ async function applySummaryResult(parsed, ctx) {
       }
       if (!existing) {
         var newEnt = {
-          scenarioId: SCENARIO_ID, name: name, category: cat || 'current',
+          scenarioId: state.activeScenarioId, name: name, category: cat || 'current',
           traits: traits, attitude: attitude, facts: newFacts.slice(0, 30),
           firstTurn: (!isNaN(firstTurnV) && firstTurnV > 0) ? firstTurnV : ctx.maxTurn,
           fixedNote: traits, active: 1, createdAt: ts, updatedAt: ts
@@ -2183,7 +2290,7 @@ async function applySummaryResult(parsed, ctx) {
       }
       if (fDup) continue;
       var fRec = {
-        scenarioId: SCENARIO_ID, turnNum: ctx.maxTurn, importance: normImportance(f.importance),
+        scenarioId: state.activeScenarioId, turnNum: ctx.maxTurn, importance: normImportance(f.importance),
         title: fTitle, detail: fDetail, resolved: 0, createdAt: ts
       };
       try {
@@ -2216,7 +2323,7 @@ async function applySummaryResult(parsed, ctx) {
   var summaryText = String(parsed.summary || '').trim().slice(0, 6000);
   if (summaryText) {
     var sm = {
-      scenarioId: SCENARIO_ID, turnRange: ctx.turnRange, fromTurn: ctx.minTurn, toTurn: ctx.maxTurn,
+      scenarioId: state.activeScenarioId, turnRange: ctx.turnRange, fromTurn: ctx.minTurn, toTurn: ctx.maxTurn,
       content: summaryText, createdAt: ts
     };
     try {
@@ -2251,7 +2358,7 @@ async function applySummaryResult(parsed, ctx) {
     var fromT = ctx.chronicleBatch[0].fromTurn || 0;
     var toT = ctx.chronicleBatch[ctx.chronicleBatch.length - 1].toTurn || ctx.maxTurn;
     if (!chRange) chRange = fromT + '–' + toT + '턴';
-    var chRec = { scenarioId: SCENARIO_ID, turnRange: chRange, fromTurn: fromT, toTurn: toT, content: chContent, createdAt: ts };
+    var chRec = { scenarioId: state.activeScenarioId, turnRange: chRange, fromTurn: fromT, toTurn: toT, content: chContent, createdAt: ts };
     try {
       chRec.id = await dbAdd('chronicles', chRec);
       state.memory.chronicles.push(chRec);
@@ -2515,7 +2622,7 @@ async function onMemoryClick(e) {
 
     if (act === 'add-entity') {
       var blankEnt = {
-        scenarioId: SCENARIO_ID, name: '새 인물', category: 'current', traits: '', attitude: '',
+        scenarioId: state.activeScenarioId, name: '새 인물', category: 'current', traits: '', attitude: '',
         facts: [], firstTurn: maxTurn(), fixedNote: '', active: 1, createdAt: ts, updatedAt: ts
       };
       await dbAdd('entities', blankEnt);
@@ -2557,7 +2664,7 @@ async function onMemoryClick(e) {
 
     if (act === 'add-event') {
       var blankEv = {
-        scenarioId: SCENARIO_ID, turnNum: maxTurn(), location: '', importance: '보통',
+        scenarioId: state.activeScenarioId, turnNum: maxTurn(), location: '', importance: '보통',
         title: '새 사건', detail: '', active: 1, createdAt: ts
       };
       await dbAdd('events', blankEv);
@@ -2598,7 +2705,7 @@ async function onMemoryClick(e) {
 
     if (act === 'add-fs') {
       var blankFs = {
-        scenarioId: SCENARIO_ID, turnNum: maxTurn(), importance: '높음', title: '새 떡밥',
+        scenarioId: state.activeScenarioId, turnNum: maxTurn(), importance: '높음', title: '새 떡밥',
         detail: '', resolved: 0, createdAt: ts
       };
       await dbAdd('foreshadowing', blankFs);
@@ -2637,7 +2744,7 @@ async function onMemoryClick(e) {
 
     if (act === 'add-summary') {
       var blankSum = {
-        scenarioId: SCENARIO_ID, turnRange: '새 요약', fromTurn: maxTurn(), toTurn: maxTurn(),
+        scenarioId: state.activeScenarioId, turnRange: '새 요약', fromTurn: maxTurn(), toTurn: maxTurn(),
         content: '', createdAt: ts
       };
       await dbAdd('summaries', blankSum);
@@ -2676,7 +2783,7 @@ async function onMemoryClick(e) {
 
     if (act === 'add-chronicle') {
       var blankChr = {
-        scenarioId: SCENARIO_ID, turnRange: '새 연대기', fromTurn: maxTurn(), toTurn: maxTurn(),
+        scenarioId: state.activeScenarioId, turnRange: '새 연대기', fromTurn: maxTurn(), toTurn: maxTurn(),
         content: '', createdAt: ts
       };
       await dbAdd('chronicles', blankChr);
@@ -2691,12 +2798,11 @@ async function onMemoryClick(e) {
   }
 }
 
-/* ---------------- 프리셋 · 백업 · 새 시나리오 ---------------- */
+/* ---------------- 이야기(시나리오) 관리 · 프리셋 · 백업 ---------------- */
 
-function blankScenario() {
+function blankScenario(id) {
   var ts = nowIso();
-  return {
-    id: SCENARIO_ID,
+  var sc = {
     title: '새 이야기',
     subtitle: '',
     systemPrompt: '',
@@ -2706,14 +2812,247 @@ function blankScenario() {
     userNote: '',
     world: Object.assign({}, EMPTY_WORLD),
     lastSummarizedTurn: 0,
+    turnCount: 0,
     createdAt: ts,
     updatedAt: ts
   };
+  if (id != null) sc.id = id;
+  return sc;
+}
+
+function loadScenarioList() {
+  return dbAll('scenarios').then(function (rows) {
+    state.scenarios = sortScenarioList(rows || []);
+    return state.scenarios;
+  });
+}
+
+async function activateScenario(id) {
+  state.activeScenarioId = Number(id);
+  await setSetting(ACTIVE_SCENARIO_KEY, state.activeScenarioId);
+  state.editingId = null;
+  state.openActionsId = null;
+  state.suggestions = [];
+  state.suggestLoading = false;
+  state.hasOlder = false;
+  await loadScenario();
+  if (!state.scenario) {
+    state.messages = [];
+    state.memory = { entities: [], events: [], foreshadowing: [], summaries: [], chronicles: [] };
+    renderAll();
+    return false;
+  }
+  await loadMemory();
+  await loadInitialMessages();
+  var tc = maxTurn();
+  if (state.scenario.turnCount !== tc) {
+    state.scenario.turnCount = tc;
+    try { await dbPut('scenarios', state.scenario); } catch (e) {}
+  }
+  state.openActionsId = lastRegenerableId();
+  renderSuggest();
+  renderAll();
+  scrollToBottom(true);
+  return true;
+}
+
+async function createScenario(input) {
+  var scenario = buildNewStoryScenario(input || {});
+  var newId = await dbAdd('scenarios', scenario);
+  scenario.id = newId;
+  var intro = buildIntroMessage(newId, (input && input.opening) || '');
+  if (intro) {
+    intro.id = await dbAdd('messages', intro);
+  }
+  await loadScenarioList();
+  await activateScenario(newId);
+  return newId;
+}
+
+async function switchScenario(id, opts) {
+  opts = opts || {};
+  id = Number(id);
+  if (!isFinite(id) || id <= 0) return false;
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 이야기를 바꿀 수 없어요.', '', 2600);
+    return false;
+  }
+  if (id === state.activeScenarioId && state.scenario) {
+    closeSheet('storiesSheet');
+    return true;
+  }
+  await loadScenarioList();
+  var found = null;
+  for (var i = 0; i < state.scenarios.length; i++) if (state.scenarios[i].id === id) found = state.scenarios[i];
+  if (!found) {
+    showToast('이야기를 찾을 수 없어요.', 'error', 2400);
+    renderStoriesSheet();
+    return false;
+  }
+  var ok = await activateScenario(id);
+  if (!ok) return false;
+  closeSheet('storiesSheet');
+  closeSheet('memorySheet');
+  if (dom.input) { dom.input.value = ''; autoGrowInput(); }
+  if (!opts.silent) showToast('📖 「' + (state.scenario.title || '새 이야기') + '」으로 바꿨어요.', 'ok', 1800);
+  return true;
+}
+
+async function deleteScenario(id) {
+  id = Number(id);
+  if (!isFinite(id) || id <= 0) return { ok: false };
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 이야기를 삭제할 수 없어요.', '', 2600);
+    return { ok: false };
+  }
+  var wasActive = (id === state.activeScenarioId);
+  var title = '';
+  for (var i = 0; i < state.scenarios.length; i++) if (state.scenarios[i].id === id) title = state.scenarios[i].title || '';
+  await wipeScenarioData(id);
+  await loadScenarioList();
+  var nextId = null;
+  if (wasActive) {
+    nextId = state.scenarios.length ? state.scenarios[0].id : null;
+    if (nextId == null) {
+      state.activeScenarioId = null;
+      state.scenario = null;
+      state.messages = [];
+      state.hasOlder = false;
+      state.memory = { entities: [], events: [], foreshadowing: [], summaries: [], chronicles: [] };
+      state.editingId = null;
+      state.openActionsId = null;
+      state.suggestions = [];
+      state.suggestLoading = false;
+      await setSetting(ACTIVE_SCENARIO_KEY, null);
+      renderAll();
+      if (dom.welcome) dom.welcome.hidden = false;
+      closeSheet('memorySheet');
+    } else {
+      await activateScenario(nextId);
+    }
+  }
+  renderStoriesSheet();
+  return { ok: true, wasActive: wasActive, nextId: nextId, title: title };
+}
+
+async function deleteScenarioFlow(id) {
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 이야기를 삭제할 수 없어요.', '', 2600);
+    return;
+  }
+  await loadScenarioList();
+  var target = null;
+  for (var i = 0; i < state.scenarios.length; i++) if (state.scenarios[i].id === id) target = state.scenarios[i];
+  if (!target) return;
+  var title = target.title || '이 이야기';
+  var ok = await confirmModal('이야기 삭제', '「' + title + '」 이야기를 삭제할까요?\n이 이야기의 대화·기억·설정이 모두 지워지고 되돌릴 수 없어요.', '삭제', true);
+  if (!ok) return;
+  var res = await deleteScenario(id);
+  if (res && res.ok) showToast('「' + title + '」 이야기를 삭제했어요.', '', 2200);
+}
+
+function storyItemHtml(s) {
+  var cur = (s.id === state.activeScenarioId);
+  var turns = Number(s.turnCount) || 0;
+  var meta = [turns + '턴'];
+  var dt = formatStoryDate(s.updatedAt || s.createdAt);
+  if (dt) meta.push('최근 ' + dt);
+  return '<div class="story-item' + (cur ? ' current' : '') + '" data-story-row="' + s.id + '">' +
+    '<button class="story-main" type="button" data-story-switch="' + s.id + '">' +
+      '<span class="story-title">' + esc(s.title || '제목 없는 이야기') +
+        (cur ? ' <span class="badge story-now">보는 중</span>' : '') + '</span>' +
+      (s.subtitle ? '<span class="story-sub">' + esc(s.subtitle) + '</span>' : '') +
+      '<span class="story-meta">' + esc(meta.join(' · ')) + '</span>' +
+    '</button>' +
+    '<button class="story-del" type="button" data-story-del="' + s.id + '" aria-label="이야기 삭제" title="이야기 삭제">🗑</button>' +
+  '</div>';
+}
+
+function renderStoriesSheet() {
+  if (!dom.storiesBody) return;
+  var list = state.scenarios || [];
+  if (!list.length) {
+    dom.storiesBody.innerHTML = '<p class="empty">아직 이야기가 없어요. ＋ 새 이야기로 시작해 보세요.</p>';
+    return;
+  }
+  dom.storiesBody.innerHTML = list.map(storyItemHtml).join('');
+}
+
+function openStories() {
+  openSheet('storiesSheet');
+  renderStoriesSheet();
+  loadScenarioList().then(function () {
+    renderStoriesSheet();
+  }).catch(function (e) {
+    showToast('이야기 목록을 불러오지 못했어요: ' + (e.message || e), 'error', 3500);
+  });
+}
+
+function onStoriesClick(e) {
+  var del = e.target.closest ? e.target.closest('[data-story-del]') : null;
+  if (del) {
+    deleteScenarioFlow(parseInt(del.getAttribute('data-story-del'), 10));
+    return;
+  }
+  var sw = e.target.closest ? e.target.closest('[data-story-switch]') : null;
+  if (sw) {
+    switchScenario(parseInt(sw.getAttribute('data-story-switch'), 10));
+  }
+}
+
+function openNewStorySheet() {
+  if (!dom.newStorySheet) return;
+  dom.nsTitle.value = '';
+  dom.nsSubtitle.value = '';
+  dom.nsSystemPrompt.value = '';
+  dom.nsPersonaName.value = '';
+  dom.nsPersonaText.value = '';
+  dom.nsOpening.value = '';
+  dom.nsCoreRules.value = DEFAULT_CORE_RULES;
+  dom.nsGenerationHints.value = DEFAULT_GENERATION_HINTS;
+  closeSheet('storiesSheet');
+  closeSheet('settingsSheet');
+  openSheet('newStorySheet');
+  setTimeout(function () { try { dom.nsTitle.focus(); } catch (e) {} }, 320);
+}
+
+async function submitNewStory() {
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 새 이야기를 만들 수 없어요.', '', 2600);
+    return;
+  }
+  var title = dom.nsTitle ? dom.nsTitle.value.trim() : '';
+  if (!title) {
+    showToast('이야기 제목을 적어 주세요.', 'error', 2200);
+    if (dom.nsTitle) dom.nsTitle.focus();
+    return;
+  }
+  var input = {
+    title: title,
+    subtitle: dom.nsSubtitle.value,
+    systemPrompt: dom.nsSystemPrompt.value,
+    personaName: dom.nsPersonaName.value,
+    personaText: dom.nsPersonaText.value,
+    opening: dom.nsOpening.value,
+    coreRules: dom.nsCoreRules.value,
+    generationHints: dom.nsGenerationHints.value
+  };
+  if (dom.btnCreateStory) dom.btnCreateStory.disabled = true;
+  try {
+    await createScenario(input);
+    closeSheet('newStorySheet');
+    closeSheet('settingsSheet');
+    if (dom.welcome) dom.welcome.hidden = true;
+    showToast('🆕 「' + ((state.scenario && state.scenario.title) || title) + '」 이야기를 만들었어요.', 'ok', 2600);
+  } catch (e) {
+    showToast('이야기를 만들지 못했어요: ' + (e.message || e), 3800);
+  } finally {
+    if (dom.btnCreateStory) dom.btnCreateStory.disabled = false;
+  }
 }
 
 async function applyPreset(preset) {
   if (!preset || typeof preset !== 'object') throw new Error('프리셋 형식이 올바르지 않아요.');
-  await wipeScenarioData();
   var ts = nowIso();
   var scenario = blankScenario();
   scenario.title = preset.name || (preset.scenario && preset.scenario.title) || preset.title || '새 이야기';
@@ -2728,9 +3067,19 @@ async function applyPreset(preset) {
   scenario.userNote = preset.userNote || '';
   scenario.world = Object.assign({}, EMPTY_WORLD, preset.world || (preset.scenario && preset.scenario.world) || {});
   scenario.lastSummarizedTurn = parseInt(preset.lastSummarizedTurn, 10) || 0;
+  scenario.turnCount = 0;
   scenario.createdAt = ts;
   scenario.updatedAt = ts;
-  await dbPut('scenarios', scenario);
+
+  var msgs = preset.messages || [];
+  for (var k = 0; k < msgs.length; k++) {
+    var t = parseInt((msgs[k] || {}).turnNum, 10) || 0;
+    if (t > scenario.turnCount) scenario.turnCount = t;
+  }
+
+  // 항상 새 슬롯(auto-increment id)으로 추가한다 — 기존 이야기는 건드리지 않는다.
+  var newId = await dbAdd('scenarios', scenario);
+  scenario.id = newId;
 
   var mem = preset.memory || {};
   var memGroups = [
@@ -2744,25 +3093,24 @@ async function applyPreset(preset) {
     var storeName = memGroups[g][0];
     var arr = memGroups[g][1] || [];
     for (var i = 0; i < arr.length; i++) {
-      var rec = Object.assign({}, arr[i], { scenarioId: SCENARIO_ID });
-      if (rec.id != null) await dbPut(storeName, rec);
-      else await dbAdd(storeName, rec);
+      var rec = Object.assign({}, arr[i], { scenarioId: newId });
+      delete rec.id; // 다른 이야기의 키와 겹치지 않게 새 키로 추가
+      await dbAdd(storeName, rec);
     }
   }
 
-  var msgs = preset.messages || [];
-  for (var k = 0; k < msgs.length; k++) {
-    var pm = msgs[k] || {};
+  for (var m = 0; m < msgs.length; m++) {
+    var pm = msgs[m] || {};
     var variants = (Array.isArray(pm.variants) && pm.variants.length)
       ? pm.variants
       : [{ content: pm.content || '', model: pm.model || null, createdAt: pm.createdAt || ts }];
     var rec2 = {
-      scenarioId: SCENARIO_ID,
+      scenarioId: newId,
       turnNum: parseInt(pm.turnNum, 10) || 0,
       role: pm.role === 'user' ? 'user' : 'assistant',
       content: pm.content || '',
       model: pm.model || null,
-      kind: pm.kind || (k === 0 && pm.role !== 'user' ? 'intro' : 'chat'),
+      kind: pm.kind || (m === 0 && pm.role !== 'user' ? 'intro' : 'chat'),
       createdAt: pm.createdAt || ts,
       truncated: !!pm.truncated,
       variants: variants,
@@ -2771,70 +3119,35 @@ async function applyPreset(preset) {
     await dbAdd('messages', rec2);
   }
 
-  state.scenario = scenario;
-  state.editingId = null;
-  state.suggestions = [];
-  state.suggestLoading = false;
-  await loadMemory();
-  await loadInitialMessages();
-  state.openActionsId = lastRegenerableId();
-  renderSuggest();
-  renderAll();
-  scrollToBottom(true);
+  await loadScenarioList();
+  await activateScenario(newId);
+  return newId;
 }
 
 async function loadPresetFlow() {
-  var hasData = !!(state.scenario && state.messages.length);
-  if (hasData) {
-    var ok = await confirmModal('프리셋 불러오기', '지금 대화와 기억을 모두 덮어쓰고 「해리포터 65턴」 프리셋을 불러올까요?\n먼저 내보내기로 백업해 두면 안전해요.', '불러오기', true);
-    if (!ok) return;
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 프리셋을 불러올 수 없어요.', '', 2600);
+    return;
   }
   try {
     var res = await fetch('presets/harry-potter-65.json', { cache: 'no-store' });
     if (!res.ok) throw new Error('프리셋 파일을 불러오지 못했어요 (' + res.status + ').');
     var preset = await res.json();
     await applyPreset(preset);
-    dom.welcome.hidden = true;
+    if (dom.welcome) dom.welcome.hidden = true;
     closeSheet('settingsSheet');
-    closeSheet('welcome');
+    closeSheet('storiesSheet');
+    closeSheet('newStorySheet');
     var turnLabel = '65';
     if (preset.messages && preset.messages.length) {
       var mx = 0;
       preset.messages.forEach(function (m) { if ((m.turnNum || 0) > mx && (m.kind !== 'intro')) mx = m.turnNum || 0; });
       if (mx > 0) turnLabel = String(mx);
     }
-    showToast('📚 해리포터 ' + turnLabel + '턴을 불러왔어요. 마지막에 잘린 답변은 🔄 다시 생성으로 이어 받아 보세요.', 'ok', 4500);
+    showToast('📚 해리포터 ' + turnLabel + '턴을 새 이야기로 추가했어요. 마지막에 잘린 답변은 🔄 다시 생성으로 이어 받아 보세요.', 'ok', 4500);
     if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
       setTimeout(function () { openSettings(); }, 400);
     }
-  } catch (e) {
-    showToast(e.message || String(e), 'error', 5000);
-  }
-}
-
-async function newStoryFlow() {
-  var hasData = !!(state.scenario && state.messages.length);
-  if (hasData) {
-    var ok = await confirmModal('새 시나리오', '지금 대화와 기억을 모두 지우고 새 이야기로 시작할까요?', '새로 시작', true);
-    if (!ok) return;
-  }
-  try {
-    await wipeScenarioData();
-    var sc = blankScenario();
-    await dbPut('scenarios', sc);
-    state.scenario = sc;
-    state.editingId = null;
-    state.suggestions = [];
-    state.suggestLoading = false;
-    await loadMemory();
-    await loadInitialMessages();
-    state.openActionsId = lastRegenerableId();
-    renderSuggest();
-    renderAll();
-    dom.welcome.hidden = true;
-    closeSheet('settingsSheet');
-    showToast('새 이야기를 시작했어요. ☰ 설정에서 세계관과 페르소나를 적어 보세요.', 'ok', 4000);
-    openSettings();
   } catch (e) {
     showToast(e.message || String(e), 'error', 5000);
   }
@@ -2851,11 +3164,11 @@ function settingsForExport() {
 
 async function exportBackup() {
   if (!state.scenario) {
-    showToast('내보낼 시나리오가 없어요.');
+    showToast('내보낼 이야기가 없어요.', '');
     return;
   }
   try {
-    var all = await getAllMessages(SCENARIO_ID);
+    var all = await getAllMessages(state.activeScenarioId);
     var data = {
       format: 'my-story-web-backup',
       version: 1,
@@ -2883,20 +3196,31 @@ async function exportBackup() {
       try { URL.revokeObjectURL(url); } catch (e) {}
       if (a.parentNode) a.parentNode.removeChild(a);
     }, 800);
-    showToast('백업 파일을 내보냈어요. (API 키는 제외)', 'ok', 2600);
+    showToast('지금 보는 이야기의 백업 파일을 내보냈어요. (API 키는 제외)', 'ok', 2600);
   } catch (e) {
     showToast('내보내기 실패: ' + (e.message || e), 'error', 4500);
   }
 }
 
 async function applyBackup(data) {
-  await wipeScenarioData();
   var ts = nowIso();
   var scenario = Object.assign(blankScenario(), data.scenario || {});
-  scenario.id = SCENARIO_ID;
+  delete scenario.id;
   scenario.world = Object.assign({}, EMPTY_WORLD, (data.scenario && data.scenario.world) || {});
+  scenario.lastSummarizedTurn = parseInt(scenario.lastSummarizedTurn, 10) || 0;
+  var msgs = data.messages || [];
+  var maxT = parseInt(scenario.turnCount, 10) || 0;
+  for (var t = 0; t < msgs.length; t++) {
+    var tn = parseInt((msgs[t] || {}).turnNum, 10) || 0;
+    if (tn > maxT) maxT = tn;
+  }
+  scenario.turnCount = maxT;
+  scenario.createdAt = scenario.createdAt || ts;
   scenario.updatedAt = ts;
-  await dbPut('scenarios', scenario);
+
+  // 항상 새 슬롯으로 추가한다 — 기존 이야기는 건드리지 않는다.
+  var newId = await dbAdd('scenarios', scenario);
+  scenario.id = newId;
 
   var groups = [
     ['entities', data.entities || []],
@@ -2909,17 +3233,16 @@ async function applyBackup(data) {
     var storeName = groups[g][0];
     var arr = groups[g][1];
     for (var i = 0; i < arr.length; i++) {
-      var rec = Object.assign({}, arr[i], { scenarioId: SCENARIO_ID });
-      if (rec.id != null) await dbPut(storeName, rec);
-      else await dbAdd(storeName, rec);
+      var rec = Object.assign({}, arr[i], { scenarioId: newId });
+      delete rec.id;
+      await dbAdd(storeName, rec);
     }
   }
 
-  var msgs = data.messages || [];
   for (var k = 0; k < msgs.length; k++) {
     var pm = msgs[k] || {};
     var rec2 = {
-      scenarioId: SCENARIO_ID,
+      scenarioId: newId,
       turnNum: parseInt(pm.turnNum, 10) || 0,
       role: pm.role === 'user' ? 'user' : 'assistant',
       content: pm.content || '',
@@ -2940,22 +3263,21 @@ async function applyBackup(data) {
   }
   applyTheme(state.settings.theme || 'dark');
 
-  state.scenario = scenario;
-  state.editingId = null;
-  state.suggestions = [];
-  state.suggestLoading = false;
-  await loadMemory();
-  await loadInitialMessages();
-  state.openActionsId = lastRegenerableId();
-  renderSuggest();
-  renderAll();
-  scrollToBottom(true);
+  await loadScenarioList();
+  await activateScenario(newId);
+  return newId;
 }
 
 async function onImportFile(e) {
-  var file = e.target.files && e.target.files[0];
-  dom.fileImport.value = '';
+  var input = e.target;
+  var file = input && input.files && input.files[0];
+  if (dom.fileImport) dom.fileImport.value = '';
+  if (dom.fileImport3) dom.fileImport3.value = '';
   if (!file) return;
+  if (state.busy || state.streaming || state.summarizing) {
+    showToast('생성 중이거나 기억 정리 중에는 가져올 수 없어요.', '', 2600);
+    return;
+  }
   try {
     var text = await file.text();
     var data = JSON.parse(text);
@@ -2963,13 +3285,14 @@ async function onImportFile(e) {
     var isBackup = data && data.format === 'my-story-web-backup';
     if (!isPreset && !isBackup) throw new Error('스토리 스튜디오 백업 또는 프리셋 JSON이 아니에요.');
     var ok = await confirmModal(isBackup ? '백업 가져오기' : '프리셋 가져오기',
-      '지금 대화와 기억을 모두 덮어쓰고 이 파일을 불러올까요?', '불러오기', true);
+      '이 파일을 새 이야기로 추가할까요?\n지금 있는 이야기들은 그대로 남고, 새 슬롯이 하나 생겨요.', '새 이야기로 추가', false);
     if (!ok) return;
     if (isBackup) await applyBackup(data);
     else await applyPreset(data);
-    dom.welcome.hidden = true;
+    if (dom.welcome) dom.welcome.hidden = true;
     closeSheet('settingsSheet');
-    showToast('불러왔어요.', 'ok', 2000);
+    closeSheet('storiesSheet');
+    showToast('새 이야기로 추가했어요: 「' + ((state.scenario && state.scenario.title) || '') + '」', 'ok', 2600);
   } catch (err) {
     console.error(err);
     showToast('가져오기 실패: ' + (err.message || String(err)), 'error', 5000);
@@ -2999,7 +3322,7 @@ async function saveScenarioEdits() {
   state.scenario.subtitle = dom.scnSubtitle.value.trim();
   state.scenario.systemPrompt = dom.scnSystemPrompt.value.trim();
   state.scenario.persona = {
-    name: (state.scenario.persona && state.scenario.persona.name) || '플레이어',
+    name: (dom.scnPersonaName && dom.scnPersonaName.value.trim()) || (state.scenario.persona && state.scenario.persona.name) || '플레이어',
     text: dom.scnPersonaText.value.trim()
   };
   state.scenario.coreRules = dom.scnCoreRules.value.trim() || DEFAULT_CORE_RULES;
@@ -3007,6 +3330,9 @@ async function saveScenarioEdits() {
   state.scenario.updatedAt = nowIso();
   try {
     await dbPut('scenarios', state.scenario);
+    for (var si = 0; si < state.scenarios.length; si++) {
+      if (state.scenarios[si].id === state.scenario.id) { state.scenarios[si] = Object.assign({}, state.scenario); break; }
+    }
     renderAll();
     showToast('시나리오 설정을 저장했어요.', 'ok', 2000);
   } catch (e) {
@@ -3036,6 +3362,7 @@ async function onModelSelectChange() {
 
 function bindGlobalEvents() {
   dom.btnSettings.addEventListener('click', openSettings);
+  dom.btnStories.addEventListener('click', openStories);
   dom.btnMemory.addEventListener('click', openMemory);
   dom.btnTheme.addEventListener('click', toggleTheme);
   dom.modelSelect.addEventListener('change', onModelSelectChange);
@@ -3092,9 +3419,17 @@ function bindGlobalEvents() {
   dom.btnExport.addEventListener('click', exportBackup);
   dom.fileImport.addEventListener('change', onImportFile);
   dom.btnLoadPreset2.addEventListener('click', loadPresetFlow);
-  dom.btnNewStory2.addEventListener('click', newStoryFlow);
+  dom.btnNewStory2.addEventListener('click', openNewStorySheet);
   dom.btnLoadPreset.addEventListener('click', loadPresetFlow);
-  dom.btnNewStory.addEventListener('click', newStoryFlow);
+  dom.btnNewStory.addEventListener('click', openNewStorySheet);
+
+  // 이야기 목록 · 새 이야기
+  dom.storiesBody.addEventListener('click', onStoriesClick);
+  dom.btnNewStory3.addEventListener('click', openNewStorySheet);
+  dom.btnLoadPreset3.addEventListener('click', loadPresetFlow);
+  dom.fileImport3.addEventListener('change', onImportFile);
+  dom.btnCreateStory.addEventListener('click', submitNewStory);
+  dom.btnCancelNewStory.addEventListener('click', function () { closeSheet('newStorySheet'); });
 
   // 기억
   dom.btnSummarize.addEventListener('click', function () { summarizePending(true); });
@@ -3136,6 +3471,8 @@ function bindGlobalEvents() {
     }
     closeSheet('settingsSheet');
     closeSheet('memorySheet');
+    closeSheet('storiesSheet');
+    closeSheet('newStorySheet');
   });
 
   window.addEventListener('resize', function () { autoGrowInput(); });
@@ -3157,20 +3494,19 @@ async function initApp() {
 
   await loadSettings();
   applyTheme(state.settings.theme || 'dark');
-  await loadScenario();
+  await loadScenarioList();
+  var ids = state.scenarios.map(function (s) { return s.id; });
+  var pick = chooseActiveScenarioId(state.settings[ACTIVE_SCENARIO_KEY], ids);
 
-  if (!state.scenario) {
+  if (pick == null) {
+    state.activeScenarioId = null;
     dom.welcome.hidden = false;
     renderModelSelect();
     updateBusyUI();
     return;
   }
 
-  await loadMemory();
-  await loadInitialMessages();
-  state.openActionsId = lastRegenerableId();
-  renderAll();
-  scrollToBottom(true);
+  await activateScenario(pick);
 
   if (!state.settings.apiKey || !state.settings.apiKey.trim()) {
     setTimeout(function () {
@@ -3207,6 +3543,39 @@ if (typeof globalThis !== 'undefined') {
     modelLabel: modelLabel,
     reasoningEffortFor: reasoningEffortFor,
     buildPayload: buildPayload,
+    LEGACY_SCENARIO_ID: LEGACY_SCENARIO_ID,
+    ACTIVE_SCENARIO_KEY: ACTIVE_SCENARIO_KEY,
+    chooseActiveScenarioId: chooseActiveScenarioId,
+    sortScenarioList: sortScenarioList,
+    formatStoryDate: formatStoryDate,
+    buildNewStoryScenario: buildNewStoryScenario,
+    buildIntroMessage: buildIntroMessage,
+    storyItemHtml: storyItemHtml,
+    state: state,
+    openDB: openDB,
+    dbGet: dbGet,
+    dbPut: dbPut,
+    dbAdd: dbAdd,
+    dbDelete: dbDelete,
+    dbAll: dbAll,
+    dbByIndex: dbByIndex,
+    loadSettings: loadSettings,
+    loadScenarioList: loadScenarioList,
+    loadScenario: loadScenario,
+    loadMemory: loadMemory,
+    loadInitialMessages: loadInitialMessages,
+    getAllMessages: getAllMessages,
+    activateScenario: activateScenario,
+    createScenario: createScenario,
+    switchScenario: switchScenario,
+    deleteScenario: deleteScenario,
+    applyPreset: applyPreset,
+    applyBackup: applyBackup,
+    applySummaryResult: applySummaryResult,
+    sendMessage: sendMessage,
+    wipeScenarioData: wipeScenarioData,
+    exportBackup: exportBackup,
+    settingsForExport: settingsForExport,
     extractKeywords: extractKeywords,
     stripParticle: stripParticle,
     scoreHits: scoreHits,

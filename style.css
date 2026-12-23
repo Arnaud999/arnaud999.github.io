@@ -936,6 +936,117 @@ textarea { resize: vertical; line-height: 1.55; }
 .mem-tip { margin: 0 0 10px; }
 .summary-card .mem-name { font-size: 12.5px; color: var(--accent); }
 
+/* ---------------- 이야기 목록 · 새 이야기 ---------------- */
+.story-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 10px 0;
+}
+.story-actions .btn { width: 100%; }
+
+.story-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.story-item {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.story-item.current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.story-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  background: transparent;
+  border: none;
+  text-align: left;
+  color: var(--text);
+}
+.story-main:active { opacity: 0.8; }
+
+.story-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-strong);
+}
+.story-now {
+  color: var(--accent);
+  background: transparent;
+  border-color: var(--accent);
+}
+.story-sub {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.story-meta {
+  font-size: 11px;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.story-del {
+  flex: 0 0 auto;
+  width: 44px;
+  border: none;
+  border-left: 1px solid var(--line-soft);
+  background: transparent;
+  color: var(--dim);
+  font-size: 15px;
+}
+.story-del:active {
+  background: var(--surface-2);
+  color: var(--danger);
+}
+
+#newStorySheet { z-index: 92; }
+.story-create-row {
+  justify-content: flex-end;
+  margin-top: 14px;
+}
+.story-create-row .btn.primary { flex: 1 1 auto; }
+
+.story-empty {
+  text-align: center;
+  padding: 56px 16px 20px;
+}
+.story-empty-title {
+  font-family: var(--font-story);
+  font-size: 22px;
+  color: var(--text-strong);
+  margin-bottom: 8px;
+  letter-spacing: -0.01em;
+}
+.story-empty-sub {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 0 0 12px;
+  line-height: 1.55;
+}
+.story-empty .hint { font-size: 12.5px; }
+
 /* ---------------- 환영 화면 ---------------- */
 .overlay {
   position: fixed;

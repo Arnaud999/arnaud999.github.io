@@ -37,6 +37,288 @@ def section(t):
     print("\n== " + t + " ==")
 
 
+
+# ----------------------------------------------------------------------
+# 8~9. 멀티 스토리 기능 테스트용: 가짜 IndexedDB (QuickJS, 브라우저 불필요)
+# ----------------------------------------------------------------------
+
+FAKE_IDB_JS = r"""
+(function(){
+  function clone(v){ return v === undefined ? undefined : JSON.parse(JSON.stringify(v)); }
+  function cmp(a, b){
+    if (Array.isArray(a) && Array.isArray(b)) {
+      for (var i = 0; i < Math.min(a.length, b.length); i++) { var c = cmp(a[i], b[i]); if (c) return c; }
+      return a.length - b.length;
+    }
+    if (Array.isArray(a)) return 1;
+    if (Array.isArray(b)) return -1;
+    if (typeof a === 'number' && typeof b === 'number') return a === b ? 0 : (a < b ? -1 : 1);
+    a = String(a); b = String(b);
+    return a === b ? 0 : (a < b ? -1 : 1);
+  }
+  function inRange(k, r){
+    if (!r || typeof r !== 'object' || !('lower' in r)) return true;
+    if (cmp(k, r.lower) < 0) return false;
+    if (r.lowerOpen && cmp(k, r.lower) === 0) return false;
+    if (cmp(k, r.upper) > 0) return false;
+    if (r.upperOpen && cmp(k, r.upper) === 0) return false;
+    return true;
+  }
+  function keyOf(store, v, idxKeyPath){
+    if (Array.isArray(idxKeyPath)) return idxKeyPath.map(function(p){ return v[p]; });
+    return v[idxKeyPath];
+  }
+  function FakeStore(name, opts){
+    this.name = name;
+    this.keyPath = opts.keyPath;
+    this.autoIncrement = !!opts.autoIncrement;
+    this.nextId = 1;
+    this.recs = {};
+    this.idxs = {};
+  }
+  FakeStore.prototype.createIndex = function(name, keyPath){ this.idxs[name] = keyPath; };
+  FakeStore.prototype.sortedKeys = function(){
+    return Object.keys(this.recs).map(Number).sort(function(a, b){ return a - b; });
+  };
+  function FakeDB(){
+    this.stores = {};
+    var self = this;
+    this.objectStoreNames = {
+      contains: function(n){ return Object.prototype.hasOwnProperty.call(self.stores, n); }
+    };
+  }
+  FakeDB.prototype.transaction = function(names, mode){ return new FakeTx(this); };
+  FakeDB.prototype.createObjectStore = function(name, opts){
+    var s = new FakeStore(name, opts || {});
+    this.stores[name] = s;
+    return s;
+  };
+  globalThis.__taskQ = [];
+  globalThis.__defer = function(fn){ globalThis.__taskQ.push(fn); };
+  globalThis.__runTask = function(){
+    if (!globalThis.__taskQ.length) return false;
+    var fn = globalThis.__taskQ.shift();
+    fn();
+    return true;
+  };
+
+  function makeReq(tx, fn){
+    var req = {};
+    tx.pending++;
+    globalThis.__defer(function(){
+      var err = null;
+      try { req.result = fn(); } catch (e) { err = e; }
+      var cb = err ? req.onerror : req.onsuccess;
+      if (err) tx.error = err;
+      if (cb) cb({ target: req });
+      tx.pending--;
+      if (tx.pending === 0 && !tx.finished) {
+        tx.finished = true;
+        globalThis.__defer(function(){
+          if (tx.error) { if (tx.onerror) tx.onerror({}); if (tx.onabort) tx.onabort({}); }
+          else if (tx.oncomplete) tx.oncomplete({});
+        });
+      }
+    });
+    return req;
+  }
+
+  function makeStoreApi(store, tx){
+    return {
+      get: function(key){ return makeReq(tx, function(){ return clone(store.recs[key]); }); },
+      put: function(val){
+        return makeReq(tx, function(){
+          var v = clone(val);
+          var k = v[store.keyPath];
+          if (k == null) {
+            if (!store.autoIncrement) throw new Error('key missing');
+            k = store.nextId++;
+            v[store.keyPath] = k;
+          } else if (typeof k === 'number' && k >= store.nextId) {
+            store.nextId = k + 1;
+          }
+          store.recs[k] = v;
+          return k;
+        });
+      },
+      add: function(val){
+        return makeReq(tx, function(){
+          var v = clone(val);
+          var k = v[store.keyPath];
+          if (k == null) {
+            if (!store.autoIncrement) throw new Error('key missing');
+            k = store.nextId++;
+            v[store.keyPath] = k;
+          } else if (typeof k === 'number' && k >= store.nextId) {
+            store.nextId = k + 1;
+          }
+          if (store.recs[k] !== undefined) throw new Error('key exists ' + k);
+          store.recs[k] = v;
+          return k;
+        });
+      },
+      delete: function(key){ return makeReq(tx, function(){ delete store.recs[key]; return true; }); },
+      getAll: function(){
+        return makeReq(tx, function(){
+          return store.sortedKeys().map(function(k){ return clone(store.recs[k]); });
+        });
+      },
+      index: function(idxName){
+        var kp = store.idxs[idxName];
+        if (kp === undefined) throw new Error('no index ' + idxName);
+        return {
+          getAll: function(q){
+            return makeReq(tx, function(){
+              var out = [];
+              store.sortedKeys().forEach(function(k){
+                var v = store.recs[k];
+                var ik = keyOf(store, v, kp);
+                var ok = (q && typeof q === 'object' && 'lower' in q) ? inRange(ik, q) : (cmp(ik, q) === 0);
+                if (ok) out.push(clone(v));
+              });
+              return out;
+            });
+          },
+          openCursor: function(range, dir){
+            var req = {};
+            tx.pending++;
+            var keys = store.sortedKeys().filter(function(k){
+              return inRange(keyOf(store, store.recs[k], kp), range);
+            });
+            if (dir === 'prev') keys = keys.slice().reverse();
+            var i = 0;
+            var finished = false;
+            function finish(){ if (finished) return; finished = true; tx.pending--; }
+            function step(){
+              if (i >= keys.length) {
+                req.result = null;
+                if (req.onsuccess) req.onsuccess({});
+                finish();
+                return;
+              }
+              var k = keys[i++];
+              req.result = {
+                value: clone(store.recs[k]),
+                continue: function(){ globalThis.__defer(step); }
+              };
+              if (req.onsuccess) req.onsuccess({});
+            }
+            globalThis.__defer(step);
+            return req;
+          }
+        };
+      }
+    };
+  }
+
+  function FakeTx(db){
+    this.db = db;
+    this.pending = 0;
+    this.finished = false;
+    this.error = null;
+    var self = this;
+    this.objectStore = function(name){
+      var store = db.stores[name];
+      if (!store) throw new Error('no store ' + name);
+      return makeStoreApi(store, self);
+    };
+    // 요청이 0개인 빈 트랜잭션도 완료되어야 한다.
+    globalThis.__defer(function(){
+      if (self.pending === 0 && !self.finished) {
+        self.finished = true;
+        globalThis.__defer(function(){
+          if (self.error) { if (self.onerror) self.onerror({}); }
+          else if (self.oncomplete) self.oncomplete({});
+        });
+      }
+    });
+  }
+
+  var dbs = {};
+  globalThis.indexedDB = {
+    open: function(name, version){
+      var req = {};
+      globalThis.__defer(function(){
+        var existed = !!dbs[name];
+        var db = dbs[name] || (dbs[name] = new FakeDB());
+        req.result = db;
+        if (!existed && req.onupgradeneeded) req.onupgradeneeded({ target: req });
+        if (req.onsuccess) req.onsuccess({ target: req });
+      });
+      return req;
+    }
+  };
+  globalThis.IDBKeyRange = {
+    bound: function(lo, hi, loOpen, hiOpen){ return { lower: lo, upper: hi, lowerOpen: !!loOpen, upperOpen: !!hiOpen }; },
+    only: function(k){ return { lower: k, upper: k, lowerOpen: false, upperOpen: false }; }
+  };
+})();
+"""
+
+STORY_CTX_SETUP = r"""
+globalThis.window = globalThis;
+globalThis.console = { log: function(){}, error: function(){}, warn: function(){} };
+globalThis.AbortController = function(){ this.signal = {}; this.abort = function(){}; };
+"""
+
+STORY_DOM_STUB = r"""
+globalThis.document = {
+  title: '',
+  documentElement: { setAttribute: function(){}, style: {}, getAttribute: function(){ return 'dark'; } },
+  querySelector: function(){ return null; },
+  querySelectorAll: function(){ return []; },
+  addEventListener: function(){},
+  createElement: function(){ return { click: function(){}, style: {} }; },
+  body: { appendChild: function(){} }
+};
+globalThis.__timers = [];
+globalThis.setTimeout = function(fn){ __timers.push(fn); return __timers.length; };
+globalThis.requestAnimationFrame = function(){ return 0; };
+"""
+
+
+def make_story_ctx(app_src):
+    """app.js를 가짜 IndexedDB 위에서 돌릴 수 있는 QuickJS 컨텍스트."""
+    c = quickjs.Context()
+    c.eval(STORY_CTX_SETUP)
+    c.eval(app_src)          # document 가 없을 때라 자동 initApp()은 실행되지 않는다
+    c.eval(FAKE_IDB_JS)
+    c.eval(STORY_DOM_STUB)
+    return c
+
+
+def pump(ctx, limit=300000):
+    for _ in range(limit):
+        ran_job = False
+        while ctx.execute_pending_job():
+            ran_job = True
+        if ctx.eval("__taskQ.length"):
+            ctx.eval("__runTask()")
+            continue
+        if ctx.eval("__timers.length"):
+            ctx.eval("(__timers.shift())()")
+            continue
+        if not ran_job:
+            break
+    else:
+        raise RuntimeError("pump limit exceeded")
+
+
+def js_async(ctx, code):
+    ctx.eval("globalThis.__res = {done:false, ok:null, val:undefined, err:null};")
+    ctx.eval(
+        "(function(){ try { Promise.resolve(" + code + ").then("
+        "function(v){ __res.done = true; __res.ok = true; __res.val = v; }, "
+        "function(e){ __res.done = true; __res.ok = false; __res.err = String((e && e.stack) || e); }); } "
+        "catch (e) { __res.done = true; __res.ok = false; __res.err = String((e && e.stack) || e); } })();"
+    )
+    pump(ctx)
+    if not ctx.eval("__res.done"):
+        raise AssertionError("async did not finish: " + code[:120])
+    if not ctx.eval("__res.ok"):
+        raise AssertionError("async error: " + ctx.eval("__res.err") + "  in  " + code[:160])
+    return json.loads(ctx.eval("JSON.stringify(__res.val === undefined ? null : __res.val)"))
+
 def main():
     app_src = open(APP_JS, encoding="utf-8").read()
     html = open(INDEX_HTML, encoding="utf-8").read()
@@ -315,6 +597,262 @@ def main():
     # API 키가 내보내기/프리셋에 새지 않는지: settingsForExport가 apiKey를 skip
     m_exp = re.search(r"function settingsForExport\(\)\s*\{(.*?)\n\}", app_src, re.S)
     check("settingsForExport excludes apiKey", bool(m_exp) and "k === 'apiKey'" in m_exp.group(1))
+
+
+    # ------------------------------------------------------------------
+    section("8. 멀티 스토리 — 정적 검사 · 순수 함수")
+    check("hardcoded var SCENARIO_ID removed", not re.search(r"\bvar SCENARIO_ID\b", app_src))
+    check("LEGACY_SCENARIO_ID / ACTIVE_SCENARIO_KEY defined",
+          "LEGACY_SCENARIO_ID = 1" in app_src and "ACTIVE_SCENARIO_KEY = 'activeScenarioId'" in app_src)
+    check("state.activeScenarioId & state.scenarios exist",
+          "activeScenarioId: null" in app_src and "scenarios: []," in app_src)
+    scoped_writes = app_src.count("scenarioId: state.activeScenarioId") + app_src.count("scenarioId: activeSid")
+    check("all scenario data writes use active scenario id (14 places)", scoped_writes == 14, str(scoped_writes))
+    check("no other SCENARIO_ID identifier references",
+          "SCENARIO_ID" not in app_src.replace("LEGACY_SCENARIO_ID", "S").replace("ACTIVE_SCENARIO_KEY", "A"),
+          str(re.findall(r"[A-Za-z_]*SCENARIO_ID", app_src)))
+    check("cache buster style.css?v=3", bool(re.search(r'href="style\.css\?v=3"', html)))
+    check("cache buster app.js?v=4", bool(re.search(r'src="app\.js\?v=4"', html)))
+    check("header has story switcher button",
+          'id="btnStories"' in html and "'btnStories'" in app_src
+          and "dom.btnStories.addEventListener('click', openStories)" in app_src)
+    for token in ['id="storiesSheet"', 'id="storiesBody"', 'id="btnNewStory3"', 'id="btnLoadPreset3"', 'id="fileImport3"',
+                  'id="newStorySheet"', 'id="nsTitle"', 'id="nsSubtitle"', 'id="nsSystemPrompt"',
+                  'id="nsPersonaName"', 'id="nsPersonaText"', 'id="nsOpening"', 'id="nsCoreRules"',
+                  'id="nsGenerationHints"', 'id="btnCreateStory"', 'id="btnCancelNewStory"', 'id="scnPersonaName"']:
+        check("html has " + token, token in html)
+    for token in ["data-story-switch", "data-story-del", "story-now", "renderStoriesSheet",
+                  "switchScenario", "deleteScenario", "createScenario", "openNewStorySheet", "submitNewStory",
+                  "storiesBody.addEventListener('click', onStoriesClick)", "btnCreateStory.addEventListener('click', submitNewStory)"]:
+        check("app.js supports: " + token, token in app_src)
+    check("preset/backup import adds a new slot (no wipeScenarioData call inside applyPreset/applyBackup)",
+          "wipeScenarioData" not in _block(app_src, "async function applyPreset", "async function loadPresetFlow")
+          and "wipeScenarioData" not in _block(app_src, "async function applyBackup", "async function onImportFile"))
+    check("import paths strip old record ids (delete rec.id)",
+          app_src.count("delete rec.id;") >= 2, str(app_src.count("delete rec.id;")))
+    check("new story sheet is above welcome overlay in CSS", "#newStorySheet { z-index: 92; }" in css)
+
+    def pjson(expr):
+        return json.loads(ctx.eval("JSON.stringify(" + expr + ")"))
+
+    def choose(pref_js, ids):
+        return pjson("__StoryWeb.chooseActiveScenarioId(" + pref_js + ", " + json.dumps(ids) + ")")
+
+    check("chooseActiveScenarioId: no scenarios → null", choose("null", []) is None)
+    check("chooseActiveScenarioId: fresh user → legacy 1", choose("null", [1, 2, 3]) == 1)
+    check("chooseActiveScenarioId: saved id exists → saved id", choose("2", [1, 2, 3]) == 2)
+    check("chooseActiveScenarioId: saved id missing → legacy 1", choose("99", [1, 2, 3]) == 1)
+    check("chooseActiveScenarioId: legacy 1 absent → lowest id", choose("null", [4, 3, 7]) == 3)
+    check("chooseActiveScenarioId: string saved id works", choose("'2'", [1, 2, 3]) == 2)
+    check("chooseActiveScenarioId: saved id without legacy 1 → saved id", choose("5", [3, 5]) == 5)
+
+    sorted_list = pjson("__StoryWeb.sortScenarioList([{id:1,title:'A',updatedAt:'2026-12-01T00:00:00'},{id:2,title:'B',updatedAt:'2026-12-20T00:00:00'},{id:3,title:'C',updatedAt:'2026-12-20T00:00:00'},null])")
+    check("sortScenarioList: recent first, id desc tiebreak, null filtered",
+          [x["id"] for x in sorted_list] == [3, 2, 1], str([x["id"] for x in sorted_list]))
+    check("formatStoryDate → YYYY.MM.DD",
+          ctx.eval("__StoryWeb.formatStoryDate('2026-12-23T10:30:00')") == "2026.12.23")
+
+    sc_def = pjson("__StoryWeb.buildNewStoryScenario({})")
+    check("buildNewStoryScenario defaults",
+          sc_def["title"] == "새 이야기" and sc_def["persona"] == {"name": "플레이어", "text": ""}
+          and sc_def["coreRules"] == core and sc_def["generationHints"] == ctx.eval("__StoryWeb.DEFAULT_GENERATION_HINTS")
+          and sc_def["lastSummarizedTurn"] == 0 and sc_def["turnCount"] == 0 and "id" not in sc_def,
+          json.dumps(sc_def, ensure_ascii=False)[:200])
+    check("buildNewStoryScenario world has 8 empty fields",
+          len(sc_def["world"]) == 8 and all(v == "" for v in sc_def["world"].values()), str(sc_def["world"]))
+    sc_full = pjson("__StoryWeb.buildNewStoryScenario({title:' 거울 ', subtitle:'부제', systemPrompt:' 세계 ', personaName:'테스터', personaText:'설명', coreRules:'', generationHints:''})")
+    check("buildNewStoryScenario trims & keeps input",
+          sc_full["title"] == "거울" and sc_full["subtitle"] == "부제" and sc_full["systemPrompt"] == "세계"
+          and sc_full["persona"] == {"name": "테스터", "text": "설명"}, json.dumps(sc_full, ensure_ascii=False))
+    check("buildNewStoryScenario empty rules fall back to defaults",
+          sc_full["coreRules"] == core and sc_full["generationHints"] == ctx.eval("__StoryWeb.DEFAULT_GENERATION_HINTS"))
+
+    intro_m = pjson("__StoryWeb.buildIntroMessage(3, '  첫 장면입니다.  ')")
+    check("buildIntroMessage: intro at turnNum 0",
+          intro_m["scenarioId"] == 3 and intro_m["turnNum"] == 0 and intro_m["role"] == "assistant"
+          and intro_m["kind"] == "intro" and intro_m["content"] == "첫 장면입니다."
+          and intro_m["variants"][0]["content"] == "첫 장면입니다.", json.dumps(intro_m, ensure_ascii=False))
+    check("buildIntroMessage: blank opening → null", ctx.eval("__StoryWeb.buildIntroMessage(3, '   ')") is None)
+
+    # ------------------------------------------------------------------
+    section("9. 멀티 스토리 기능 테스트 (가짜 IndexedDB 위에서 실제 앱 함수 실행)")
+    fctx = make_story_ctx(app_src)
+    fctx.eval("var __PRESET__ = " + json.dumps(preset, ensure_ascii=False) + ";")
+
+    def fjs(expr):
+        return fctx.eval(expr)
+
+    def fj(expr):
+        return json.loads(fctx.eval("JSON.stringify(" + expr + ")"))
+
+    def store_counts(sid):
+        stores = [("entities", "scenarioId"), ("events", "scenarioId"), ("foreshadowing", "scenarioId"),
+                  ("summaries", "scenarioId"), ("chronicles", "scenarioId")]
+        calls = ",".join("__StoryWeb.dbByIndex('%s','%s',%d)" % (st, ix, sid) for st, ix in stores)
+        calls += ",__StoryWeb.getAllMessages(%d)" % sid
+        return js_async(fctx, "Promise.all([" + calls + "]).then(function(r){ return r.map(function(a){ return a.length; }); })")
+
+    def setting_value(key):
+        return js_async(fctx, "__StoryWeb.dbGet('settings', " + json.dumps(key) + ").then(function(r){ return r ? r.value : null; })")
+
+    js_async(fctx, "__StoryWeb.openDB()")
+    js_async(fctx, "__StoryWeb.loadSettings()")
+    check("empty DB → scenario list empty", js_async(fctx, "__StoryWeb.loadScenarioList().then(function(l){ return l.length; })") == 0)
+
+    # 1) 해리포터 프리셋 = 첫 슬롯(id 1)
+    pid = js_async(fctx, "__StoryWeb.applyPreset(__PRESET__)")
+    check("applyPreset → new slot id 1", pid == 1, str(pid))
+    check("after preset: activeScenarioId=1 (state & settings)",
+          fjs("__StoryWeb.state.activeScenarioId") == 1 and setting_value("activeScenarioId") == 1)
+    check("scenario 1 holds full preset: 133 msgs / 17 / 49 / 34 / 10 / 4",
+          store_counts(1) == [17, 49, 34, 10, 4, 133], str(store_counts(1)))
+    check("scenario 1 title & turnCount saved (66)",
+          "호그와트" in fjs("__StoryWeb.state.scenario.title")
+          and js_async(fctx, "__StoryWeb.dbGet('scenarios',1).then(function(s){ return s.turnCount; })") == 66)
+    check("scenario 1 keeps persona 헤일리 송",
+          fjs("__StoryWeb.state.scenario.persona.name") == "헤일리 송")
+
+    # 2) 새 이야기 (오프닝 포함) → 새 슬롯 id 2
+    sid2 = js_async(fctx, "__StoryWeb.createScenario({title:'크로노스의 거울', subtitle:'시간을 되돌리는 거울', systemPrompt:'세계관 테스트', personaName:'테스터', personaText:'나의 설명', opening:'첫 장면입니다.'})")
+    check("createScenario → new auto-increment id 2", sid2 == 2, str(sid2))
+    check("new story becomes active (state & settings)",
+          fjs("__StoryWeb.state.activeScenarioId") == 2 and setting_value("activeScenarioId") == 2)
+    check("opening stored as intro message (turnNum 0, kind intro, assistant)",
+          fjs("__StoryWeb.state.messages.length === 1 && __StoryWeb.state.messages[0].kind === 'intro' && __StoryWeb.state.messages[0].turnNum === 0 && __StoryWeb.state.messages[0].role === 'assistant' && __StoryWeb.state.messages[0].content === '첫 장면입니다.'"))
+    sc2 = js_async(fctx, "__StoryWeb.dbGet('scenarios',2).then(function(s){ return s; })")
+    check("new scenario saved with form fields & default rules",
+          sc2["title"] == "크로노스의 거울" and sc2["subtitle"] == "시간을 되돌리는 거울"
+          and sc2["systemPrompt"] == "세계관 테스트" and sc2["persona"] == {"name": "테스터", "text": "나의 설명"}
+          and sc2["coreRules"] == core and js_async(fctx, "__StoryWeb.dbGet('scenarios',2).then(function(s){ return s.generationHints === __StoryWeb.DEFAULT_GENERATION_HINTS; })") is True)
+    check("scenario 1 untouched after creating scenario 2", store_counts(1) == [17, 49, 34, 10, 4, 133], str(store_counts(1)))
+    check("state.memory isolated to story 2 (empty)", fjs("__StoryWeb.state.memory.entities.length === 0 && __StoryWeb.state.memory.events.length === 0"))
+    check("global settings shared: API key setting remains global default object",
+          fjs("__StoryWeb.state.settings.model === 'google/gemini-3.8-flash' && __StoryWeb.state.settings.historyWindow === 32"))
+
+    # 3) 오프닝 없는 새 이야기 → id 3, 메시지 0
+    sid3 = js_async(fctx, "__StoryWeb.createScenario({title:'빈 이야기'})")
+    check("empty story → id 3 with no messages", sid3 == 3 and fjs("__StoryWeb.state.messages.length") == 0, str(sid3))
+    check("empty story has defaults & turnCount 0",
+          fjs("__StoryWeb.state.scenario.title") == "빈 이야기" and fjs("__StoryWeb.state.scenario.turnCount") == 0)
+
+    # 4) 이야기 2 로 전환 → 요약 결과 저장 → 기억/메시지 격리
+    check("switchScenario(2) works", js_async(fctx, "__StoryWeb.switchScenario(2)") is True)
+    js_async(fctx, "__StoryWeb.applySummaryResult({world_state:{date_str:'2026년 1월 1일', time_str:'오전 9:00', location:'거실', dormitory:'미배정', inventory:'회중시계', vault_contents:'비밀', changed_past:'없음', mystery_clues:'거울'}, "
+                   "new_events:[{title:'거울 발견', detail:'거울을 주웠다', location:'거실', importance:'높음', turn_num:1}], "
+                   "entity_updates:[{name:'시간지기', category:'current', traits:'냉정', attitude:'경계', new_facts:['거울을 만든다'], first_turn:1}], "
+                   "foreshadowing_add:[{title:'거울의 기원', detail:'누가 만들었나', importance:'높음'}], foreshadowing_resolve:[], "
+                   "summary:'거울을 주웠다.'}, {minTurn:1, maxTurn:1, turnRange:'1턴', chronicleBatch:null, chunkMsgs:[]})")
+    check("summary result stored only in scenario 2 (1/1/1/1)",
+          store_counts(2) == [1, 1, 1, 1, 0, 1], str(store_counts(2)))
+    check("scenario 1 memory untouched by summary (17/49/34/10/4)",
+          store_counts(1) == [17, 49, 34, 10, 4, 133], str(store_counts(1)))
+    check("scenario 3 memory still empty", store_counts(3) == [0, 0, 0, 0, 0, 0], str(store_counts(3)))
+    check("scenario 2 world updated (date/location)",
+          fjs("__StoryWeb.state.scenario.world.date_str") == "2026년 1월 1일" and fjs("__StoryWeb.state.scenario.world.location") == "거실")
+
+    # 5) sendMessage: 새 메시지는 지금 이야기(2)에만 기록된다 (fetch 없음 → 사용자 메시지만 저장됨)
+    js_async(fctx, "__StoryWeb.sendMessage('안녕 거울아')")
+    msgs2 = js_async(fctx, "__StoryWeb.getAllMessages(2).then(function(m){ return m.map(function(x){ return x.role + ':' + x.content; }); })")
+    check("sendMessage writes user message to scenario 2 only",
+          "user:안녕 거울아" in msgs2 and len(msgs2) == 2, str(msgs2))
+    check("sendMessage adds nothing to scenario 1 or 3",
+          store_counts(1)[-1] == 133 and store_counts(3)[-1] == 0, str((store_counts(1)[-1], store_counts(3)[-1])))
+    check("scenario 2 memory records still 1/1/1/1", store_counts(2)[:5] == [1, 1, 1, 1, 0], str(store_counts(2)))
+
+    # 6) 전환: 상태 갱신 + 일시 UI 상태 초기화 + 기억/메시지 교체
+    fjs("__StoryWeb.state.suggestions = ['x']; __StoryWeb.state.suggestLoading = true; __StoryWeb.state.editingId = 7;")
+    ok = js_async(fctx, "__StoryWeb.switchScenario(1)")
+    check("switchScenario(1) returns true", ok is True)
+    check("switch loads scenario 1 memory & messages",
+          fjs("__StoryWeb.state.scenario.title").startswith("1991 호그와트")
+          and fjs("__StoryWeb.state.memory.entities.length") == 17
+          and fjs("__StoryWeb.state.messages.length") == 80, str(fjs("__StoryWeb.state.messages.length")))
+    check("switch clears transient state (editingId/suggestions/suggestLoading)",
+          fjs("__StoryWeb.state.editingId === null && __StoryWeb.state.suggestions.length === 0 && __StoryWeb.state.suggestLoading === false"))
+    check("settings activeScenarioId persisted = 1", setting_value("activeScenarioId") == 1)
+    check("scenario 2 data untouched by switch", store_counts(2) == [1, 1, 1, 1, 0, 2], str(store_counts(2)))
+
+    # 7) 생성/스트리밍/요약 중에는 전환·삭제를 막는다
+    fjs("__StoryWeb.state.busy = true")
+    check("switch blocked while busy", js_async(fctx, "__StoryWeb.switchScenario(2)") is False and fjs("__StoryWeb.state.activeScenarioId") == 1)
+    check("delete blocked while busy", js_async(fctx, "__StoryWeb.deleteScenario(2).then(function(r){ return r.ok; })") is False)
+    fjs("__StoryWeb.state.busy = false; __StoryWeb.state.streaming = true")
+    check("switch blocked while streaming", js_async(fctx, "__StoryWeb.switchScenario(2)") is False)
+    fjs("__StoryWeb.state.streaming = false; __StoryWeb.state.summarizing = true")
+    check("switch blocked while summarizing", js_async(fctx, "__StoryWeb.switchScenario(2)") is False)
+    fjs("__StoryWeb.state.summarizing = false")
+    check("unknown story id rejected", js_async(fctx, "__StoryWeb.switchScenario(999)") is False and fjs("__StoryWeb.state.activeScenarioId") == 1)
+
+    # 8) 백업 가져오기 = 새 슬롯 추가 (기존 이야기/레코드 id 충돌 없음)
+    fctx.eval("var __BACKUP__ = {format:'my-story-web-backup', version:1, scenario:{title:'백업본', subtitle:'', systemPrompt:'백업 세계관', persona:{name:'백업자', text:''}, coreRules:__StoryWeb.DEFAULT_CORE_RULES, generationHints:__StoryWeb.DEFAULT_GENERATION_HINTS, world:{date_str:'2026년 2월 2일'}, lastSummarizedTurn:0}, "
+              "messages:[{turnNum:1, role:'user', content:'백업 유저', kind:'chat'},{turnNum:1, role:'assistant', content:'백업 답변', kind:'chat'}], "
+              "entities:[{id:1, name:'충돌테스트 인물', category:'current', traits:'t', attitude:'a', facts:[], active:1}], "
+              "events:[{id:1, title:'충돌테스트 사건', detail:'d', turnNum:1}], foreshadowing:[], summaries:[], chronicles:[], "
+              "settings:{model:'deepseek/deepseek-v4-flash', temperature:0.7}};")
+    bid = js_async(fctx, "__StoryWeb.applyBackup(__BACKUP__)")
+    check("applyBackup → new slot id 4 (existing stories kept)", bid == 4, str(bid))
+    check("backup story active with 2 messages & 1 entity & 1 event",
+          fjs("__StoryWeb.state.activeScenarioId") == 4 and store_counts(4) == [1, 1, 0, 0, 0, 2], str(store_counts(4)))
+    ents4 = js_async(fctx, "__StoryWeb.dbByIndex('entities','scenarioId',4).then(function(r){ return r.map(function(e){ return [e.id, e.name]; }); })")
+    ent1 = js_async(fctx, "__StoryWeb.dbGet('entities', 1).then(function(e){ return e.name; })")
+    check("backup record got a fresh primary key (no collision with scenario 1)",
+          ents4[0][1] == "충돌테스트 인물" and ents4[0][0] != 1, str(ents4))
+    check("scenario 1 entity id 1 not overwritten by backup",
+          ent1 == "톰 리들 (과거의 편린)" or ent1 != "충돌테스트 인물", str(ent1))
+    check("scenario 1 untouched after backup import", store_counts(1) == [17, 49, 34, 10, 4, 133], str(store_counts(1)))
+    check("backup settings applied globally (model/temperature), activeScenarioId kept",
+          setting_value("model") == "deepseek/deepseek-v4-flash" and setting_value("temperature") == 0.7
+          and setting_value("activeScenarioId") == 4)
+
+    # 9) 프리셋을 또 불러와도 새 슬롯 (id 5) — 기존 이야기 덮어쓰지 않음
+    pid2 = js_async(fctx, "__StoryWeb.applyPreset(__PRESET__)")
+    check("second applyPreset → new slot id 5", pid2 == 5, str(pid2))
+    check("scenario 5 full preset & active", store_counts(5) == [17, 49, 34, 10, 4, 133] and fjs("__StoryWeb.state.activeScenarioId") == 5)
+    check("scenario 1 & 4 intact after second preset",
+          store_counts(1) == [17, 49, 34, 10, 4, 133] and store_counts(4) == [1, 1, 0, 0, 0, 2])
+
+    # 10) 삭제: 비활성 이야기만 그 이야기 데이터만 지운다
+    res = js_async(fctx, "__StoryWeb.deleteScenario(2)")
+    check("deleteScenario(2) while active=5 → active stays 5", res["ok"] is True and res["wasActive"] is False and fjs("__StoryWeb.state.activeScenarioId") == 5)
+    check("scenario 2 all records wiped", store_counts(2) == [0, 0, 0, 0, 0, 0], str(store_counts(2)))
+    check("scenario 1 & 5 remain intact after deleting 2",
+          store_counts(1) == [17, 49, 34, 10, 4, 133] and store_counts(5) == [17, 49, 34, 10, 4, 133])
+    sc_list = js_async(fctx, "__StoryWeb.loadScenarioList().then(function(l){ return l.map(function(s){ return s.id; }).sort(function(a,b){ return a-b; }); })")
+    check("scenario list now [1,3,4,5]", sc_list == [1, 3, 4, 5], str(sc_list))
+
+    # 11) 활성 이야기 삭제 → 다른 이야기로 자동 전환
+    js_async(fctx, "__StoryWeb.switchScenario(1)")
+    res = js_async(fctx, "__StoryWeb.deleteScenario(1)")
+    check("delete active scenario 1 → switches to another story",
+          res["ok"] is True and res["wasActive"] is True and res["nextId"] in (4, 5)
+          and fjs("__StoryWeb.state.activeScenarioId") == res["nextId"] and fjs("__StoryWeb.state.scenario !== null"), str(res))
+    check("deleted scenario 1 records gone; other story intact",
+          store_counts(1) == [0, 0, 0, 0, 0, 0]
+          and store_counts(res["nextId"]) in ([17, 49, 34, 10, 4, 133], [1, 1, 0, 0, 0, 2]))
+    check("settings activeScenarioId follows switch", setting_value("activeScenarioId") == res["nextId"])
+
+    # 12) 마지막 이야기까지 삭제 → 빈 상태 (welcome)
+    remaining = js_async(fctx, "__StoryWeb.dbAll('scenarios').then(function(r){ return r.map(function(s){ return s.id; }); })")
+    for rid in remaining:
+        if fjs("__StoryWeb.state.activeScenarioId") != rid:
+            js_async(fctx, "__StoryWeb.switchScenario(" + str(rid) + ")")
+        resume = js_async(fctx, "__StoryWeb.deleteScenario(" + str(rid) + ")")
+    check("delete all → activeScenarioId null, no scenario, no messages",
+          fjs("__StoryWeb.state.activeScenarioId") is None and fjs("__StoryWeb.state.scenario") is None
+          and fjs("__StoryWeb.state.messages.length") == 0, str(fjs("__StoryWeb.state.activeScenarioId")))
+    check("delete all → settings activeScenarioId null, 0 scenarios in DB",
+          setting_value("activeScenarioId") is None
+          and js_async(fctx, "__StoryWeb.dbAll('scenarios').then(function(r){ return r.length; })") == 0)
+    check("delete all → leftover data stores empty",
+          js_async(fctx, "Promise.all(['messages','entities','events','foreshadowing','summaries','chronicles'].map(function(n){ return __StoryWeb.dbAll(n).then(function(r){ return r.length; }); })).then(function(r){ return r.reduce(function(a,b){ return a+b; }, 0); })") == 0)
+    check("after all deleted, chooseActiveScenarioId(null, []) is null",
+          fctx.eval("__StoryWeb.chooseActiveScenarioId(null, [])") is None)
+
+    # 13) 삭제 후 새로 시작하면 다시 id 1부터? (autoIncrement 이어서 증가)
+    sid_new = js_async(fctx, "__StoryWeb.createScenario({title:'재시작 이야기'})")
+    check("creating again after empty DB works and activates new story",
+          sid_new >= 1 and fjs("__StoryWeb.state.activeScenarioId") == sid_new
+          and fjs("__StoryWeb.state.scenario.title") == "재시작 이야기")
 
     # ------------------------------------------------------------------
     print("\n============================================")
